@@ -103,6 +103,23 @@ def main():
                 or value in call.stdout or call.stderr):
             sys.exit('Unexpected setup MCP results')
         print('PASS  Hub setup copy, authorized local resolution and rejection of an ungranted target')
+        run('mcp', 'grant-scope', '--github', 'alice', '--cloudflare', 'example.com')
+        for service, target, key, expected in [
+            ('github', 'https://github.com/alice/new-site', 'user', 'alice'),
+            ('cloudflare', 'new.example.com', 'root_domain', 'example.com'),
+        ]:
+            requests[2]['params']['arguments'] = dict(service=service, target=target)
+            payload = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + '\n' for msg in requests[:3])
+            call = subprocess.run([server['command'], *server['args']], input=payload.encode(), cwd=project,
+                                  env=env, capture_output=True, check=True, timeout=15)
+            result = json.loads(call.stdout.splitlines()[-1])['result']
+            if result['isError'] or value in call.stdout or call.stderr:
+                sys.exit('Hub scoped resolution failed')
+            data = json.loads(result['content'][0]['text'])
+            if data.get(key) != expected or data['verified']:
+                sys.exit('Unexpected scoped identity')
+        run('mcp', 'revoke-scope', '--github', 'alice', '--cloudflare', 'example.com')
+        print('PASS  Hub resolves new repositories and subdomains within approved local scopes')
         run('mcp', 'grant', 'cloudflare', 'app.example.com', '--verify', '--replace')
         verify = """
 import hashlib, json, sys

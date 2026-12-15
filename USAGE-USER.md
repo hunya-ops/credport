@@ -1,6 +1,6 @@
 # CredPort 用户指南
 
-[返回首页](README.md) · [给 Agent 的操作指南](USAGE-AI.md) · [下载 v0.4.0](https://github.com/hunya-ops/credport/releases/tag/v0.4.0)
+[返回首页](README.md) · [给 Agent 的操作指南](USAGE-AI.md) · [下载 v0.5.2](https://github.com/hunya-ops/credport/releases/tag/v0.5.2)
 
 第一次使用建议先跑通一个目标。例如，登记 `example.com`，只允许 Agent 查询 `app.example.com`，再用另一个子域验证拒绝行为。下面的账号、域名、仓库和 ID 都是示例，请换成自己的目标。
 
@@ -37,7 +37,17 @@ credport providers list
 
 ### 接入模式和文件位置
 
-只用管理页和命令行可以跳过本节。希望 Agent 跨项目使用 CredPort 时，推荐 `agent setup`。下面以 Codex 为例，Hub 用户将三个命令中的 `codex` 换成 `antigravity`（也接受 `antigravity-hub`）。
+只用管理页和命令行可以跳过本节。希望 Agent 跨项目使用 CredPort 时，按客户端选择一组命令，在同一 Linux 用户的可信终端运行一次。
+
+**Antigravity Hub**
+
+```bash
+credport agent setup antigravity --dry-run
+credport agent setup antigravity
+credport agent setup antigravity --check
+```
+
+**Codex**
 
 ```bash
 credport agent setup codex --dry-run
@@ -45,12 +55,14 @@ credport agent setup codex
 credport agent setup codex --check
 ```
 
-预览显示将更改的文件。正式执行会安装缺少的程序和 v3 用户规则，检查本地 MCP 服务能否启动并列出工具，再合并配置。重复执行跳过相同内容。遇到同名冲突会停止，写入或握手失败会尝试恢复本次变更。已有不同版本的程序时先[升级](#升级已安装的程序)。
+预览显示将更改的文件。正式执行会安装缺少的程序和对应的用户规则（Codex v3、Hub v4），检查本地 MCP 服务能否启动并列出工具，再合并配置。重复执行跳过相同内容。遇到同名冲突会停止，写入或握手失败会尝试恢复本次变更。已有不同版本的程序时先[升级](#升级已安装的程序)。
 
 | 客户端 | 规则 | MCP 服务 |
 | --- | --- | --- |
 | Codex | 在 `$CODEX_HOME` 下优先使用非空的 `AGENTS.override.md`，否则更新 `AGENTS.md`。默认目录为 `~/.codex` | 在同目录的 `config.toml` 追加 `mcp_servers.credport`，保留原文和注释 |
 | Antigravity Hub | `~/.gemini/config/rules/credport.md`，使用 `trigger: always_on` | 合并 `~/.gemini/config/mcp_config.json` 中的 `mcpServers.credport`。保留其他字段，JSON 排版可能变化 |
+
+Hub 的 v4 常驻规则告诉 Agent 直接使用内置 `call_mcp_tool` 查询身份。即使工具按需加载或终端沙箱看不到映射，也无需逐项目粘贴提示词。规则不会自动授权目标或修改沙箱。执行 Git、API 等命令时可能仍需你批准具体操作。
 
 Hub 2.40.1 的终端沙箱可以写入 `~/.local/bin`。因此一键接入会在受保护的 `~/.gemini/config/` 下保存独立的 `credport-mcp.pyz`，由宿主 `/usr/bin/python3 -I` 启动。此服务通过标准输入输出通信，无需开放端口或把密钥写进客户端配置。
 
@@ -60,6 +72,24 @@ Hub 2.40.1 的终端沙箱可以写入 `~/.local/bin`。因此一键接入会在
 - **手动管理 MCP**　`credport mcp config codex` 和 `credport mcp config antigravity` 只打印配置片段，引用 `~/.local/bin/credport` 的绝对路径。确认目录可信后，仅合并对应的服务条目，不覆盖整个文件。已用 setup 的 Hub 请保留独立副本，勿再套用此片段。手动配置与默认值不同会让 setup 报告冲突。
 
 ## 目标授权与撤销
+
+### 一次选定账号和 Zone
+
+从 v0.5.0 开始，可以让 Agent 在本机查询指定 GitHub.com 个人账号名下的仓库，以及匹配指定 Cloudflare Zone 的域名。先核对 `credport --version`。使用 v0.4.0 时请按下节逐项授权。范围不允许联网核验、读取密钥或执行写操作。
+
+```bash
+credport mcp grant-scope --github alice bob --cloudflare example.com --dry-run
+credport mcp grant-scope --github alice bob --cloudflare example.com
+credport mcp list
+```
+
+两个选项可以单独使用。新仓库按 owner 匹配。v0.5.1 起可以直接使用已登记且与个人仓库 owner 一致的 SSH 别名。组织仓库仍需用 `mcp grant github ... --user ...` 指定账号。
+
+Zone 覆盖根域及其子域。若另行登记了 `dev.example.com`，访问 `api.dev.example.com` 需授权该子 Zone 或该完整域名。新增账号和 Zone 不会自动加入。绑定改变时先核对身份，再用 `grant-scope` 加 `--replace` 更新指定范围。
+
+用 `credport mcp revoke-scope --github bob` 撤销整个范围，单独授予的精确目标仍有效。用 `credport mcp revoke cloudflare private.example.com` 排除一个完整域名。排除项跨范围变更保留，重新授权这个目标可解除排除。启用范围或排除项后，旧版服务不能读取新版授权文件，请更新同一用户下的所有 CredPort MCP 服务。
+
+### 逐个授权
 
 MCP 的授权列表初始为空。请你在可信终端按需选择下列命令。授权前先登记对应映射，组织仓库用 `--user` 固定账号。
 
@@ -71,7 +101,7 @@ credport mcp grant gitlab docs
 credport mcp list
 ```
 
-- 每项授权只覆盖一个仓库、一个完整域名或一个配置名。例如 `app.example.com` 和 `test.example.com` 可匹配同一个 Zone，但前者的授权不覆盖后者。
+- 每项精确授权只覆盖一个仓库、一个完整域名或一个配置名。精确授权优先，绑定改变时会停止，即使目标同时在已选范围内。
 - 同一 Linux 用户的不同客户端共用目标授权列表。客户端对工具的审批独立管理。MCP 授权只约束 MCP 请求，不能限制本就能直接运行 CLI 和读取用户文件的进程。
 - 每次请求都会核对当前绑定。账号、提交信息、Zone 或项目发生变化后，先确认新的绑定，再用原授权命令加 `--replace` 更新。单纯轮换 Token 不改变目标绑定。
 
@@ -89,7 +119,7 @@ credport mcp list
 | 你可以这样问 | 预期结果 |
 | --- | --- |
 | 只查本机配置，app.example.com 属于哪个 Zone？ | 调用 `credport` 的 `resolve_target`，返回最具体的已登记 Zone 和 ID。`verified: false` 表示只查了本地 |
-| test.example.com 呢？只查本地。 | 若未单独授权，应收到拒绝并停止，不改用其他账号或 CLI |
+| test.example.com 呢？只查本地。 | 若精确授权和范围均未覆盖，应收到拒绝并停止，不改用其他账号或 CLI |
 | 给 https://github.com/alice/site 提交时会用谁的身份？先不要提交。 | 已授权时返回账号、姓名和邮箱，不产生提交 |
 
 **Hub 2.40.1 首次审批**　在 macOS 桌面端通过 SSH 连接 Linux 时，Hub 会自动发现新增配置，已有对话可能要到下一轮才显示。打开 Settings → Projects → 当前项目 → Customizations → Mcp Tools 检查工具。即使使用 Auto，首次查询也可能需要交互审批。核对来源后，可以只对 `credport/resolve_target` 选择“始终允许”。在 Settings → General → MCP Tools 查看或撤销。无需全局放行。`agy` CLI 自己的权限设置不能替代 Hub 的审批。
@@ -165,7 +195,7 @@ credport gitlab call project --profile docs
 | --- | --- | --- |
 | `~/.config/credport/profiles.json` | 账号、邮箱、域名、服务 ID 和凭据引用等映射 | 私下导出和导入，不提交到仓库 |
 | `~/.config/credport/credentials/` | 主机和用户绑定的加密凭据，目录 0700、文件 0600 | 从可信来源重新录入，复制密文无法完成迁移 |
-| `~/.config/credport/mcp.json` | 精确目标授权与绑定摘要 | 在新机重新核对、逐项授权 |
+| `~/.config/credport/mcp.json` | 目标授权、查询范围、排除项与绑定摘要 | 在新机重新核对授权 |
 
 也可以在可信终端用 `credport doctor` 查看引用，按实际值运行 `credport put github/github.com/alice`，在隐藏提示中输入 Token。轮换时加 `--replace`。SSH 私钥仅通过标准输入传递，例如 `credport put ssh/github.com/alice < "$HOME/.ssh/id_ed25519"`，文件必须是可直接加载的无口令密钥。
 
@@ -183,8 +213,8 @@ credport gitlab call project --profile docs
 
 升级保留别名、规则、映射和密文。遇到未知程序、符号链接、多重硬链接或降级会停止。需要兼容命令名时，安装或升级显式加 `--aliases` 创建 `gh-repo`、`cf-domain`。已有同名程序时省略该参数，避免冲突。
 
-- 使用一键接入的客户端，升级后重跑对应的 `agent setup`，再用 `--check` 复核，重新加载运行中的 MCP 服务。Hub 独立副本需要这次同步。
-- 只装了规则时，用 `agent install` 预览并更新未编辑的 v1 或 v2 规则到 v3。若已有手动配置、测试用 `env.HOME` 或 `--enable-verify`，请先核对实际启动命令和目标目录，避免误切到其他数据。
+- 曾用一键接入的 Hub，升级后重跑 `credport agent setup antigravity`，再加 `--check` 复核，重新加载运行中的 MCP 服务并新建会话。这会同步独立副本并将未编辑的 v1 至 v3 规则升级为 v4。无需创建第二份规则文件。Codex 用户同样重跑对应的 setup。
+- 只装了规则时，用 `agent install` 预览并更新未编辑的旧版规则。若已有手动配置、测试用 `env.HOME` 或 `--enable-verify`，请先核对实际启动命令和目标目录，避免误切到其他数据。
 
 ## 迁移到新服务器
 
@@ -215,6 +245,7 @@ credport export "$HOME/credport-profiles.json"
 | `setup --check` 通过但查不到目标 | 检查运行 Agent 的系统用户、客户端工具列表和 `credport mcp list`。握手成功不代表已授权 |
 | 提示目标未获授权或绑定改变 | 核对完整目标和当前身份。要更新绑定时由用户核对后执行 `grant … --replace` |
 | Hub 一直等待 | 到交互界面检查审批卡片。不要关闭沙箱或放行所有工具 |
+| Hub 先运行终端命令，称未接入 MCP | 在可信终端检查 `credport agent status antigravity` 和 `credport agent setup antigravity --check`。确认 v4 规则、Hub 项目工具列表和审批卡片，再用新会话核对调用记录。终端沙箱可能隐藏配置 |
 | 报告同名 MCP 服务冲突 | 保留原配置。核对是否指向以前的测试目录或自定义命令。确定要改用默认配置后，仅移除对应的旧服务条目再执行 setup |
 | 规则目录只读或沙箱里看不见文件 | 在相同系统用户的可信终端运行 `credport agent doctor` 对照。不要据此重录凭据或放开整个主目录 |
 | `doctor` 返回 1 | 新机还未录入全部凭据时很常见。核对映射、依赖、文件权限和 systemd 用户凭据服务。随机值加解密自检不会验证已有 Token 是否有效 |

@@ -91,6 +91,55 @@ class AgentSetup(unittest.TestCase):
         self.assertEqual(self.archive.read_bytes(), self.app.read_bytes())
         self.setup('antigravity', '--check', status=1)
 
+    def test_hub_v3_upgrade_is_scoped_to_managed_file(self):
+        rules = self.hub / 'rules/credport.md'
+        rules.parent.mkdir(parents=True)
+        original = agent_rules.HUB_HEADER + agent_rules.RULES
+        rules.write_bytes(original)
+        custom = rules.with_name('credport-hub.md')
+        custom.write_text('Keep my own guidance.')
+        self.assertIn('call_mcp_tool', self.setup('antigravity-hub', '--dry-run'))
+        self.setup('antigravity', '--check', status=1)
+        self.assertEqual(rules.read_bytes(), original)
+        self.setup('antigravity')
+        text = rules.read_text()
+        for marker in ('trigger: always_on', 'credport:begin v4', 'call_mcp_tool', 'resolve_target',
+                       'service', 'target', '按需加载', '审批', '禁止用 CLI', 'agent doctor --json'):
+            self.assertIn(marker, text)
+        self.assertNotIn('providers list --json', text)
+        self.assertNotIn('call_mcp_tool', agent_rules.RULES.decode())
+        self.assertEqual(custom.read_text(), 'Keep my own guidance.')
+        self.assertFalse((self.home / '.config/credport/mcp.json').exists())
+        self.assertIn('v4', self.setup('antigravity', '--check'))
+        rules.write_bytes(original + b'custom')
+        self.setup('antigravity', status=1)
+        self.assertEqual(rules.read_bytes(), original + b'custom')
+
+    def test_rules_only_then_hub_setup_and_refresh(self):
+        subprocess.run([self.app, 'install'], env=self.env, capture_output=True, check=True)
+
+        def agent(mode):
+            result = subprocess.run([self.tool, 'agent', mode, 'antigravity'], env=self.env,
+                                    capture_output=True, text=True, check=True)
+            return result.stdout
+
+        rules = self.hub / 'rules/credport.md'
+        agent('install')
+        self.assertIn('call_mcp_tool', rules.read_text())
+        self.assertIn('仅在确认未接入 MCP', rules.read_text())
+        self.assertIn('providers list --json', rules.read_text())
+        self.assertFalse(self.json.exists())
+        self.assertFalse(self.archive.exists())
+        self.setup('antigravity')
+        before = rules.read_bytes()
+        self.assertEqual(before, agent_rules.HUB_RULES)
+        self.assertIn('无需修改', agent('install'))
+        self.assertEqual(rules.read_bytes(), before)
+        self.assertIn('v4', agent('status'))
+        agent('uninstall')
+        self.assertFalse(rules.exists())
+        self.assertTrue(self.json.exists())
+
     def test_hub_rejects_conflicts_malformed_config_and_nonstandard_values(self):
         self.hub.mkdir(parents=True)
         for text in ('', '[1]', '{"mcpServers":[]}', '{"mcpServers":{},"mcpServers":{}}',

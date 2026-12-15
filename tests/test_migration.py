@@ -249,13 +249,15 @@ class Migration(unittest.TestCase):
                 self.assertIn('agent doctor --json', preview)
                 self.assertEqual(path.read_bytes(), initial)
                 self.cli('agent', 'install', client)
-                self.assertEqual(path.read_bytes(), prefix + agent_rules.RULES)
-                self.assertIn('v3', self.cli('agent', 'status', client))
+                expected = (prefix + agent_rules.RULES if client == 'codex'
+                            else agent_rules.HUB_STANDALONE_RULES)
+                self.assertEqual(path.read_bytes(), expected)
+                self.assertIn('v3' if client == 'codex' else 'v4', self.cli('agent', 'status', client))
                 path.write_bytes(prefix + agent_rules.RULES_V2)
                 self.assertIn('v2', self.cli('agent', 'status', client, status=1))
                 self.assertIn('resolve_target', self.cli('agent', 'install', client, '--dry-run'))
                 self.cli('agent', 'install', client)
-                self.assertEqual(path.read_bytes(), prefix + agent_rules.RULES)
+                self.assertEqual(path.read_bytes(), expected)
                 changed = initial.replace(b'providers list', b'edited')
                 path.write_bytes(changed)
                 for action in ('install', 'uninstall', 'status'):

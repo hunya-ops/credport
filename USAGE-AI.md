@@ -1,6 +1,6 @@
 # CredPort Agent 操作指南
 
-适用版本为 v0.4.0，适用客户端为 Codex 和 Antigravity Hub。给人的操作步骤见[用户指南](USAGE-USER.md)，安装包见[正式发行页](https://github.com/hunya-ops/credport/releases/tag/v0.4.0)。
+本指南适用于 v0.5.2，支持 Codex 和 Antigravity Hub。给人的操作步骤见[用户指南](USAGE-USER.md)，安装包见[正式发行页](https://github.com/hunya-ops/credport/releases/tag/v0.5.2)。
 
 **先判断当前任务。** 用户只问仓库身份、Zone 或项目时，直接按[目标查询](#目标查询)处理。仅在用户要求安装或升级时修改客户端配置。查询、远端核验、写入分别确认授权范围。
 
@@ -57,14 +57,16 @@ fi
 
 预览或执行失败时先处理错误，不要继续宣告成功。若遇到被编辑的规则、同名服务参数不同、测试用 `env.HOME`、只读目录或格式冲突，留下原配置。报告冲突文件路径和所需操作，不展示其他服务配置。Hub 使用受保护的独立程序副本，已执行 setup 时无需再合并 `mcp config` 片段。
 
+Hub 的 `agent setup` 会在用户级 `rules/credport.md` 安装 v4 常驻规则，适用于所有项目。无需另建规则文件。查询时通过 Hub 内置 `call_mcp_tool` 调用服务 `credport` 的 `resolve_target`。工具按需加载，终端沙箱中的 CLI 探测不能判断宿主 MCP 是否可用。只装规则时先检查 Hub 的工具发现，确认未接入后才使用 CLI。
+
 ### 3. 交给用户的操作和验收
 
 - 请用户在自己的终端打开[管理页](USAGE-USER.md#录入第一项配置)，录入映射以及确实需要的凭据。不要代收一次性访问码、Token、SSH 私钥，也不要自动导入示例数据。
-- 告诉用户需要哪一个[精确目标授权](USAGE-USER.md#目标授权与撤销)。由用户在可信终端执行 `mcp grant`。不自行增加或替换授权，不修改客户端审批策略。
+- 告诉用户需要哪些[目标或范围授权](USAGE-USER.md#目标授权与撤销)。用户可在可信终端执行 `mcp grant`，v0.5.0 起也可选用 `mcp grant-scope`。不自行增加或替换授权，不修改客户端审批策略。
 - Hub 2.40.1 可自动发现配置变化，下一轮或新会话再试。首次审批需要交互界面，即使 Auto 模式也可能等待。用户可只对 `credport/resolve_target` 选择“始终允许”，在 Settings → General → MCP Tools 管理。不要用 `agy` CLI 设置替代 Hub 审批。
 - 在新会话中分别查询用户指定的已授权和未授权目标，核对实际工具记录。[验收示例](USAGE-USER.md#新会话验收)包含预期的成功和拒绝结果。若尚未执行新会话测试，明确写“客户端调用待验证”。
 
-**交付示例**　“CredPort 0.4.0 和 v3 规则已安装。本机 MCP 握手成功，发现 resolve_target。当前可见的目标授权数为 0。请先在可信终端授权目标，再用新会话查询。尚未核验远端访问。”根据实测结果填写，不照抄示例状态。
+**交付示例**　“CredPort 0.5.2 和 Hub v4 常驻规则已安装。本机 MCP 握手成功，发现 resolve_target。当前没有目标或范围授权。请先在可信终端授权目标，再用新会话查询。尚未核验远端访问。”根据实测结果填写，不照抄示例状态。
 
 ## 目标查询
 
@@ -76,7 +78,7 @@ fi
 | Cloudflare 完整域名 | `{"service":"cloudflare","target":"app.example.com"}` | `root_domain`、`zone_id` |
 | GitLab.com 本机配置名 | `{"service":"gitlab","target":"docs"}` | `user_id`、`project_id` |
 
-不要在 MCP 参数中追加 `--user`、Token 或 URL 路径。组织仓库的账号由用户在授权时指定。域名匹配选择最具体的 Zone，但 MCP 授权精确到完整域名。只查身份时在本地结果处结束。
+不要在 MCP 参数中追加 `--user`、Token 或 URL 路径。组织仓库的账号由用户在授权时指定。即使已授权范围，也要传入完整仓库 URL 或完整域名，CredPort 自动匹配仓库 owner 或最具体的 Zone。只查身份时在本地结果处结束。
 
 **联网核验**　仅在用户明确允许联网、已对该目标授权核验且服务启用 `verify_target` 时，使用同样的参数调用它。它不验证 SSH 或写权限。若需要用户配置，指向[远端核验步骤](USAGE-USER.md#可选的远端核验)。
 

@@ -18,7 +18,7 @@ HUB_HINT = ('在可信终端将 mcpServers.credport 合并到 ~/.gemini/config/m
 
 
 def add_cli(actions):
-    parser = actions.add_parser('mcp', help='管理本机 MCP 目标授权及 stdio 服务')
+    parser = actions.add_parser('mcp', help='管理本机 MCP 查询范围、目标授权及 stdio 服务')
     modes = parser.add_subparsers(dest='mode', required=True)
     for name, help_text in [('grant', '授权一个确切的目标'), ('revoke', '撤销一个目标的授权')]:
         sub = modes.add_parser(name, help=help_text)
@@ -28,7 +28,15 @@ def add_cli(actions):
             sub.add_argument('--user', help='固定 GitHub 账号，组织仓库需要明确指定')
             sub.add_argument('--verify', action='store_true', help='允许为该目标执行指定远端 GET 核验')
             sub.add_argument('--replace', action='store_true', help='替换该目标已有的身份或权限')
-    modes.add_parser('list', help='列出本用户允许访问的目标')
+    for name, label in [('grant-scope', '允许本地查询'), ('revoke-scope', '撤销本地查询范围')]:
+        sub = modes.add_parser(name, help=label + '（GitHub 账号或 Cloudflare Zone）',
+                               description='范围仅用于本地匹配。精确目标授权独立管理，联网核验须单独授权。')
+        sub.add_argument('--github', nargs='+', metavar='账号', help='GitHub.com 个人账号，覆盖该账号名下的仓库')
+        sub.add_argument('--cloudflare', nargs='+', metavar='Zone', help='已登记的根域，覆盖匹配此 Zone 的子域')
+        if name == 'grant-scope':
+            sub.add_argument('--replace', action='store_true', help='确认更新已改变的范围绑定')
+        sub.add_argument('--dry-run', action='store_true', help='预览范围，不保存')
+    modes.add_parser('list', help='列出本用户的范围、精确授权和排除项')
     config = modes.add_parser('config', help='输出客户端配置片段，不写文件', epilog=HUB_HINT)
     config.add_argument('client', choices=('codex', 'antigravity', 'antigravity-hub'))
     serve = modes.add_parser('serve', help='在标准输入输出上启动 MCP，默认仅本地查询')

@@ -132,15 +132,15 @@ def report(client):
     print('本地映射  ' + diagnostics.LABELS[result['mapping']])
     print('systemd 用户凭据服务  ' + diagnostics.LABELS[result['systemd_creds']])
     try:
-        count = len(mcp_access.grants())
+        policy = mcp_access.read_policy()
     except (ConfigError, OSError):
         print('当前进程无法检查目标授权，请在可信终端核对 credport mcp list。')
     else:
-        print(f'当前进程可见的 MCP 目标授权数  {count}')
-        if not count:
-            print('请用户在可信终端确认映射后，用 credport mcp grant 单独授权所需目标。')
+        print(f'当前进程可见的 MCP 目标授权数  {len(policy.grants)}，本地查询范围数  {len(policy.scopes)}')
+        if not policy.grants and not policy.scopes:
+            print('请用户在可信终端核对映射后，用 credport mcp grant 或 grant-scope 授权。')
     if client != 'codex':
-        print('在 Hub 新建交互会话，首次查询仅审批 credport/resolve_target。')
+        print('Hub v4 常驻规则适用于所有项目。新建交互会话，首次查询仅审批 credport/resolve_target。')
     else:
         print('在 Codex 新建会话，查询已授权的目标并核对工具调用记录。')
 
@@ -154,7 +154,8 @@ def run(args):
         action = '无需修改' if not item.needed else '将创建' if item.before is None else '将更新'
         print(f'{action}  {item.path}')
     if args.dry_run:
-        print('仅预览，未写入文件。接入会启用 v3 规则和本地查询，不增加授权。')
+        rules = 'Codex v3 规则' if args.client == 'codex' else 'Hub v4 常驻规则（call_mcp_tool）'
+        print(f'仅预览，未写入文件。接入会启用 {rules}和本地查询，不增加授权。')
         return 0
     if args.check:
         if any(item.needed for item in changes):

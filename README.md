@@ -2,7 +2,7 @@
 
 在 Linux 服务器上按目标选择凭据。给出仓库 URL、域名或项目配置名，CredPort 就能查到该用哪个身份。Token 和 SSH 私钥由服务器加密保存，日常查询无需把密钥交给 Agent。
 
-**[用户指南](USAGE-USER.md) · [Agent 操作指南](USAGE-AI.md) · [下载 v0.4.0](https://github.com/hunya-ops/credport/releases/tag/v0.4.0) · [开发与扩展](docs/provider-design.md)**
+**[用户指南](USAGE-USER.md) · [Agent 操作指南](USAGE-AI.md) · [下载 v0.5.2](https://github.com/hunya-ops/credport/releases/tag/v0.5.2) · [开发与扩展](docs/provider-design.md)**
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
@@ -26,6 +26,8 @@
 
 ## 在新服务器上接入 Agent
 
+**Antigravity Hub 用户只需接入一次。** 安装后运行 `~/.local/bin/credport agent setup antigravity`，即可在该 Linux 用户的各项目中使用同一份常驻规则和本地 MCP。无需给每个项目添加规则或重复提示工具名。[选定 GitHub 账号或 Cloudflare Zone](USAGE-USER.md#一次选定账号和-zone) 后，新增的个人仓库和匹配该 Zone 的子域也能查询。
+
 把下面这段发给运行在目标 Linux 服务器上的 Agent。
 
 > 请阅读 https://github.com/hunya-ops/credport/blob/main/USAGE-AI.md ，先检查当前用户和已有安装。请为当前客户端安装 CredPort，使用 agent setup 接入用户规则和本地 MCP，完成自检。保留已有的其他配置。告诉我如何自行录入凭据、授权目标和验证新会话，以后优先用 CredPort 查询。不要向我索取 Token、私钥或访问码。
@@ -33,21 +35,21 @@
 你需要亲自完成三件事。
 
 1. 用[管理页](USAGE-USER.md#录入第一项配置)添加目标映射。只查本地身份可以先不录入密钥，需要访问远端时再录入相应凭据。
-2. 在可信终端[授权要查询的具体目标](USAGE-USER.md#目标授权与撤销)。初始列表为空。在客户端出现审批时核对工具名。
+2. 在可信终端[授权具体目标或选择账号和 Zone](USAGE-USER.md#目标授权与撤销)。初始列表为空。在客户端出现审批时核对工具名。
 3. 新建会话，问“只查本机配置，`app.example.com` 对应哪个 Zone？”把域名换成自己的已授权目标。再问一个未授权的目标，确认 Agent 收到拒绝后停止。
 
 ## 下载安装
 
 在运行 Agent 的**同一 Linux 用户**下操作。需要 `/usr/bin/python3` 3.10+，加解密需要 systemd 256+ 和可用的用户凭据服务。推荐 Debian 13 或 Ubuntu 26.04。合并已有 Codex TOML 需要 Python 3.11+。GitHub 命令另需 Git、GitHub CLI 和 OpenSSH 客户端。
 
-从 [v0.4.0 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.4.0) 核对来源。以下命令下载单文件程序并校验完整性，仅安装程序。已安装旧版本请看[升级步骤](USAGE-USER.md#升级已安装的程序)。
+从 [v0.5.2 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.5.2) 核对来源。以下命令下载单文件程序并校验完整性，仅安装程序。已安装旧版本请看[升级步骤](USAGE-USER.md#升级已安装的程序)。
 
 ```bash
 (
   set -eu
   download_dir=$(mktemp -d)
   cd "$download_dir"
-  release=https://github.com/hunya-ops/credport/releases/download/v0.4.0
+  release=https://github.com/hunya-ops/credport/releases/download/v0.5.2
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/credport"
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/SHA256SUMS"
   sha256sum --check --strict SHA256SUMS
@@ -60,7 +62,7 @@
 )
 ```
 
-看到 `credport 0.4.0` 后，按需接入一个客户端。仅使用命令行和网页的用户可跳过此步。
+看到 `credport 0.5.2` 后，按需接入一个客户端。仅使用命令行和网页的用户可跳过此步。
 
 | 客户端 | 在可信终端运行 |
 | --- | --- |
@@ -88,7 +90,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~
 ~/.local/bin/credport mcp list
 ```
 
-授权只覆盖这个完整域名。即使两个子域对应同一 Zone，也要分别授权。Hub 首次调用可能等待交互审批。详见[新会话验收](USAGE-USER.md#新会话验收)和[可选的远端核验](USAGE-USER.md#可选的远端核验)。
+上面的授权只覆盖这个完整域名。也可以用 `credport mcp grant-scope --github alice --cloudflare example.com` 一次选定个人账号和 Zone。新仓库和匹配该 Zone 的子域自动获得本地查询权限。详见[范围与撤销](USAGE-USER.md#目标授权与撤销)。Hub 首次调用可能等待[交互审批](USAGE-USER.md#新会话验收)。[远端核验](USAGE-USER.md#可选的远端核验)仍须逐个目标授权。
 
 ## 从源码构建和测试
 

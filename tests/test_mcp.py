@@ -160,6 +160,105 @@ class MCP(unittest.TestCase):
         self.cli('mcp', 'grant', 'github', REPO, status=1)
         self.assertTrue(self.serve(*START, query())[-1]['result']['isError'])
 
+    def test_scopes_only_resolve_registered_owner_and_zone_offline(self):
+        args = ['mcp', 'grant-scope', '--github', 'Alice', '--cloudflare', 'Example.COM.']
+        self.cli(*args, '--dry-run')
+        self.assertFalse(self.policy.exists())
+        self.cli(*args)
+        self.assertEqual(self.policy.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.cli('mcp', 'list').count('仅本地匹配'), 2)
+        replies = self.serve(*START, query(target='git@github.com:AlIce/new.git'),
+                             query('cloudflare', 'example.com'), query('cloudflare', 'a.b.EXAMPLE.com.'),
+                             query(target='https://github.com/alice-team/project'),
+                             query('cloudflare', 'badexample.com'), query('gitlab', 'docs'),
+                             query(target='https://github.example.com/alice/site'),
+                             query('cloudflare', 'example.com.invalid'))
+        self.assertEqual(value(replies[1]['result'])['user'], 'alice')
+        for result in replies[2:4]:
+            self.assertEqual(value(result['result'])['root_domain'], 'example.com')
+            self.assertFalse(value(result['result'])['verified'])
+        self.assertTrue(all(item['result']['isError'] for item in replies[4:]))
+        with patch.object(vault, 'read_token', side_effect=AssertionError), \
+                patch.object(http_service, 'request_json', side_effect=AssertionError):
+            for service, target in [('github', REPO), ('cloudflare', DOMAIN)]:
+                self.assertTrue(mcp_server.call(query(service, target, 'verify_target')['params'], True)['isError'])
+                self.assertFalse(mcp_server.call(query(service, target)['params'], True)['isError'])
+
+    def test_registered_ssh_alias_uses_same_scope_and_exclusions(self):
+        self.cli('mcp', 'grant-scope', '--github', 'alice')
+        alias = 'git@github-alice:Alice/Site.git'
+        replies = self.serve(*START, query(target=alias), query(target='ssh://git@github-alice/alice/new'),
+                             query(target='git@unknown:alice/site'), query(target='git@github-alice:team/site'),
+                             query(target='https://github-alice/alice/site'))
+        self.assertEqual(value(replies[1]['result'])['target'], REPO)
+        self.assertEqual(value(replies[2]['result'])['user'], 'alice')
+        self.assertTrue(all(item['result']['isError'] for item in replies[3:]))
+        self.cli('mcp', 'revoke', 'github', alias)
+        self.assertTrue(self.serve(*START, query())[-1]['result']['isError'])
+
+    def test_scope_batch_is_atomic_and_requires_exact_registered_roots(self):
+        for args in [[], ['--github', 'alice', 'ALICE'], ['--github', '*'], ['--github', 'alice', 'team'],
+                     ['--github', 'alice', '--cloudflare', DOMAIN], ['--cloudflare', '*.example.com']]:
+            self.cli('mcp', 'grant-scope', *args, status=1)
+            self.assertFalse(self.policy.exists())
+        self.cli('mcp', 'grant-scope', '--github', 'alice', '--verify', status=2)
+        self.cli('mcp', 'grant-scope', '--github', 'alice')
+        policy = json.loads(self.policy.read_text())
+        policy['scopes'][0]['verify'] = True
+        self.policy.write_text(json.dumps(policy))
+        self.assertTrue(self.serve(*START, query())[-1]['result']['isError'])
+        self.cli('mcp', 'grant-scope', '--github', 'alice', status=1)
+        self.assertEqual(json.loads(self.policy.read_text()), policy)
+
+    def test_scope_and_exact_denials_do_not_fall_back(self):
+        self.cli('mcp', 'grant', 'github', REPO, '--verify')
+        self.assertEqual(json.loads(self.policy.read_text())['version'], 1)
+        args = ['--github', 'alice', '--cloudflare', 'example.com']
+        self.cli('mcp', 'grant-scope', *args)
+        session = mcp_server.Session(True)
+        for msg in START:
+            session.respond(msg)
+        self.doc['github']['github.com']['alice']['email'] = 'new@example.net'
+        self.mapping.write_text(json.dumps(self.doc))
+        self.cli('import', self.mapping, '--replace')
+        other = query(target=REPO + '-other')
+        self.assertTrue(session.respond(other)['result']['isError'])
+        self.cli('mcp', 'grant-scope', *args, status=1)
+        self.cli('mcp', 'grant-scope', *args, '--replace')
+        self.assertTrue(session.respond(query())['result']['isError'])
+        self.assertEqual(value(session.respond(other)['result'])['email'], 'new@example.net')
+        self.cli('mcp', 'revoke', 'github', REPO)
+        self.cli('mcp', 'revoke', 'cloudflare', DOMAIN)
+        self.assertTrue(session.respond(query())['result']['isError'])
+        self.assertTrue(session.respond(query('cloudflare', DOMAIN))['result']['isError'])
+        self.assertFalse(session.respond(query('cloudflare', 'other.example.com'))['result']['isError'])
+        self.cli('mcp', 'grant', 'github', REPO)
+        self.cli('mcp', 'revoke-scope', *args)
+        self.assertFalse(session.respond(query())['result']['isError'])
+        self.assertTrue(session.respond(other)['result']['isError'])
+
+    def test_most_specific_zone_must_be_authorized_and_unchanged(self):
+        self.cli('mcp', 'grant-scope', '--cloudflare', 'example.com')
+        zones = next(iter(self.doc['cloudflare'].values()))['zones']
+        name = 'dev.example.com'
+        request = query('cloudflare', 'www.' + name)
+
+        def replace_and_query():
+            self.mapping.write_text(json.dumps(self.doc))
+            self.cli('import', self.mapping, '--replace')
+            return self.serve(*START, request)[-1]['result']
+
+        zones[name] = 'c' * 32
+        self.assertTrue(replace_and_query()['isError'])
+        self.cli('mcp', 'grant-scope', '--cloudflare', name)
+        self.assertEqual(value(self.serve(*START, request)[-1]['result'])['root_domain'], name)
+        zones[name] = 'd' * 32
+        self.assertTrue(replace_and_query()['isError'])
+        del zones[name]
+        self.assertTrue(replace_and_query()['isError'])
+        self.cli('mcp', 'revoke-scope', '--cloudflare', name)
+        self.assertEqual(value(self.serve(*START, request)[-1]['result'])['root_domain'], 'example.com')
+
     def test_organization_requires_fixed_account(self):
         target = 'https://github.com/team/project'
         self.cli('mcp', 'grant', 'github', target, status=1)
