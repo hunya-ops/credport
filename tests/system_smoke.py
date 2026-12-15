@@ -58,7 +58,14 @@ def main():
                 sys.exit('Started a child without the required mapping and credential')
 
         check_blocked('app.example.com')
-        gh = 'github/github.com/alice'
+        # Runners may already trust github.com in the system-wide known_hosts.
+        # Use a synthetic name so the test owns both the absent and present cases.
+        ssh_fixture = json.loads(file.read_text())
+        ssh_fixture['github']['git.example.invalid'] = ssh_fixture['github'].pop('github.com')
+        ssh_mapping = Path(root) / 'ssh-fixture.json'
+        ssh_mapping.write_text(json.dumps(ssh_fixture))
+        run('import', ssh_mapping, '--replace')
+        gh = 'github/git.example.invalid/alice'
         cf = next(iter(json.loads(file.read_text())['cloudflare']))
         value = secrets.token_hex(32).encode()
         run('put', gh, data=value)
@@ -70,14 +77,14 @@ def main():
         run('put', gitlab['token_ref'], data=value)
         ephemeral = subprocess.run(['/usr/bin/openssl', 'genrsa', '2048'], capture_output=True,
                                    env=env, cwd=root, timeout=10, check=True)
-        run('put', 'ssh/github.com/alice', data=ephemeral.stdout)
+        run('put', 'ssh/git.example.invalid/alice', data=ephemeral.stdout)
         # Simulate a migrated installation with only a custom SSH file in the temporary HOME.
         ssh_dir = Path(root) / '.ssh'
         ssh_dir.mkdir(mode=0o700)
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', ssh_dir / 'test'],
                        env=env, check=True)
         legacy = ssh_dir / 'custom_hosts'
-        legacy.write_text('github.com ' + (ssh_dir / 'test.pub').read_text())
+        legacy.write_text('git.example.invalid ' + (ssh_dir / 'test.pub').read_text())
         report = json.loads(run('agent', 'doctor', '--json', status=1))
         if report['github_ssh_hosts'] != {'not_found': 1} or not report['can_resolve'] or report['ready']:
             sys.exit('Missing known_hosts was not diagnosed')
@@ -87,12 +94,14 @@ def main():
         print('PASS  GitHub SSH preflight distinguishes a custom host file from standard known_hosts')
         run('doctor')
         report = json.loads(run('agent', 'doctor', '--json', cwd=project))
-        if not report['ready'] or report['credential_files'] != {'ok': 4} or report['systemd_creds'] != 'ok':
+        if (not report['ready'] or report['credential_files'] != {'ok': 4}
+                or report['github_ssh_hosts'] != {'present': 1} or report['systemd_creds'] != 'ok'):
             sys.exit('Unexpected agent diagnostics')
         files = list((Path(root) / '.config/credport/credentials').iterdir())
         if len(files) != 4 or any(f.stat().st_mode & 0o777 != 0o600 or value in f.read_bytes()
                                   or b'PRIVATE KEY' in f.read_bytes() for f in files):
             sys.exit('Unexpected vault contents')
+        run('import', file, '--replace')
         # Prove a stored value reaches only the intended child, without printing it.
         import hashlib
         digest = hashlib.sha256(value).hexdigest()
