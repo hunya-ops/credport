@@ -6,20 +6,20 @@ CredPort 在本机加密保存凭据。GitHub 按仓库 URL 选择账号、提�
 
 可以把这句话交给新服务器上的 Codex 或 Antigravity Hub。
 
-> 请按 https://github.com/hunya-ops/credport/blob/v0.2.1/USAGE-AI.md 安装 CredPort，给当前客户端启用用户级规则。以后使用凭据先通过 CredPort 匹配目标。缺少凭据时告诉我如何安全录入，别在聊天里索要密钥。
+> 请按 https://github.com/hunya-ops/credport/blob/v0.3.0/USAGE-AI.md 安装 CredPort，给当前客户端启用用户级规则。以后使用凭据先通过 CredPort 匹配目标。缺少凭据时告诉我如何安全录入，别在聊天里索要密钥。
 
 需要 Linux、`/usr/bin/python3` 3.10+ 和支持用户凭据的 systemd 256+。推荐 Debian 13 或 Ubuntu 26.04。以运行 Agent 的日常开发用户执行。若两个客户端使用不同的 Linux 账号，各自安装并录入凭据。
 
 ### 下载安装
 
-从 [v0.2.1 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.2.1) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
+从 [v0.3.0 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.3.0) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
 
 ```bash
 (
   set -eu
   download_dir=$(mktemp -d)
   cd "$download_dir"
-  release=https://github.com/hunya-ops/credport/releases/download/v0.2.1
+  release=https://github.com/hunya-ops/credport/releases/download/v0.3.0
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/credport"
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/SHA256SUMS"
   sha256sum --check --strict SHA256SUMS
@@ -60,6 +60,42 @@ python3 build.py
 
 按 [Antigravity 全局规则规范](https://antigravity.google/docs/rules)，在默认规则目录创建 `~/.gemini/config/rules/credport.md`，以 `trigger: always_on` 启用。不会修改现有的 `AGENTS.md`、`GEMINI.md` 或 Hub 设置。文件已存在且内容不同时保留原文。其他读取该规则目录的 Antigravity 客户端也会看到此规则。命令中的 `antigravity-hub` 与 `antigravity` 等效。
 
+### 用 MCP 查询已授权目标
+
+MCP 是可选的接入方式。客户端使用标准输入输出启动本机安装的 `credport mcp serve`，不监听端口。适合终端沙箱不能直接读取映射的情况。服务进程需要能读取当前用户的 CredPort 配置。默认只有本地查询能力，初始授权列表为空。
+
+**1. 在可信终端授权。** 先通过管理页登记映射。下面是虚构目标，按需选择并替换为实际值。授权精确到仓库、完整域名或配置名，授权域名的子域名需要单独登记授权。
+
+```bash
+~/.local/bin/credport mcp grant github https://github.com/alice/site
+~/.local/bin/credport mcp grant github https://github.com/team/project --user alice
+~/.local/bin/credport mcp grant cloudflare app.example.com
+~/.local/bin/credport mcp grant gitlab docs
+~/.local/bin/credport mcp list
+```
+
+同一系统用户的所有 CredPort MCP 实例共用 `~/.config/credport/mcp.json`。每个请求都重新检查授权和身份绑定。目标对应的账号、提交信息、Zone 或项目改变后，查询会停止。核对后可用 `mcp grant ... --replace` 更新授权。授权不会随映射导出。此限制仅适用于 MCP 接口，同一系统用户直接执行 CLI 时仍拥有该用户的权限。
+
+**2. 配置客户端。** 以下命令只输出配置片段。使用本机可执行文件的绝对路径，无需向客户端传入 Token。把配置合并到现有文件时保留其他服务，同名项冲突时先核对。
+
+| 客户端 | 生成配置 | 接入位置 |
+| --- | --- | --- |
+| Codex | `~/.local/bin/credport mcp config codex` | 将 TOML 段加入 `$CODEX_HOME/config.toml`，默认在 `~/.codex` |
+| Antigravity Hub | `~/.local/bin/credport mcp config antigravity` | 在 [MCP 设置](https://antigravity.google/docs/mcp/) 中确认配置文件，通常是 `~/.gemini/config/mcp_config.json`，仅合并 `mcpServers.credport` |
+
+Codex 也可在没有同名配置时使用 `codex mcp add credport -- "$HOME/.local/bin/credport" mcp serve`。两种配置方式选一种。启用 v3 规则后新建会话，用自然语言询问已授权仓库的提交身份或域名匹配的 Zone。核对工具调用记录中的 `credport` 服务和 `resolve_target`。首次调用可能需要客户端审批。Hub 2.40.1 的非交互测试已验证工具发现和调用请求，尚未验证审批后返回结果。遇到等待审批请检查交互会话，不要关闭沙箱。
+
+**3. 按需启用远端核验。** 本地工具 `resolve_target` 不解密凭据，返回 GitHub 账号、姓名和邮箱，Cloudflare Zone 名和 ID，或 GitLab 用户和项目 ID。若还要核验远端只读访问，在可信终端对具体目标再次授权，同时给客户端配置中的服务启动参数追加 `--enable-verify` 并重启服务。
+
+```bash
+~/.local/bin/credport mcp grant cloudflare app.example.com --verify --replace
+~/.local/bin/credport mcp config codex --enable-verify
+```
+
+两项授权都满足后，`verify_target` 使用本机凭据执行固定 HTTPS GET。GitHub.com 核对 API 用户和仓库，Cloudflare 核对账户与 Zone，GitLab.com 核对用户和项目。调用结果不含密钥、凭据引用或远端响应原文。`verified: true` 仅代表本次读取及匹配成功，不代表有写权限或通过了 SSH 核验。
+
+**4. 撤销。** `~/.local/bin/credport mcp revoke cloudflare app.example.com` 从下次调用起生效。要保留本地查询同时收回远端核验，用原来的 `grant` 命令加 `--replace` 并省略 `--verify`。停用整个接入时，仅移除客户端的 `credport` MCP 配置并重启客户端。规则、映射和密文分别管理。
+
 ### 检查 Agent 的访问权限
 
 在 Agent 的执行环境里运行 `~/.local/bin/credport agent doctor --json`。遇到失败，用相同用户在可信终端运行 `~/.local/bin/credport agent doctor` 对照。自检只用随机值测试加解密，不解密已有凭据。Agent 版只给出汇总，不列出账号、域名和引用。普通 `credport doctor` 会列出各引用的本地状态。
@@ -97,7 +133,7 @@ python3 build.py
 
 升级保留已有别名、映射、密文和 Agent 规则。需要补齐别名时，在预览和升级命令中都加上 `--aliases`。若目标名称已被其他工具占用，去掉该参数可保留原命令。升级后按需要执行 `credport agent status codex` 或 `credport agent status antigravity` 核对规则。
 
-从 v0.2.0 更新时，程序升级会保留原来的 v1 规则。请对已启用的客户端再次执行上方的 `agent install` 预览和安装命令，随后用 `agent status` 确认规则为 v2，并新建会话。只有与旧版完全一致的托管内容才会原位更新。遇到手动编辑的规则会停止并保留原文。
+从 v0.2.x 更新时，程序升级会保留原来的 v1 或 v2 规则。请对已启用的客户端再次执行上方的 `agent install` 预览和安装命令，随后用 `agent status` 确认规则为 v3，并新建会话。只有与旧版完全一致的托管内容才会原位更新。遇到手动编辑的规则会停止并保留原文。升级不自动配置 MCP 或增加授权。
 
 ## 查询本机支持的服务
 
@@ -167,7 +203,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~
 
 ```bash
 cd "$HOME"
-archive=credport-0.2.1.tar.gz
+archive=credport-0.3.0.tar.gz
 tar -xzf "$archive"
 cd "${archive%.tar.gz}/dist"
 sha256sum -c SHA256SUMS

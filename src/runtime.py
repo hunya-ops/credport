@@ -5,7 +5,7 @@ import subprocess
 import sys
 import threading
 
-VERSION = '0.2.1'
+VERSION = '0.3.0'
 
 
 class ConfigError(ValueError):

@@ -7,17 +7,24 @@
 用户要求安装并长期使用 CredPort 时，按以下顺序操作。
 
 1. 确认当前客户端、日常系统用户及主目录。用 `/usr/bin/python3 --version` 和 `systemd-creds --version` 检查环境，需要 Linux、Python 3.10+ 及 systemd 256+。GitHub 还需要 Git、gh 和 OpenSSH 客户端。缺少依赖时按目标系统的安装权限处理。
-2. 按 [v0.2.1 下载安装说明](https://github.com/hunya-ops/credport/blob/v0.2.1/README.md#下载安装) 在临时目录下载并校验，或从可信源码执行 `python3 build.py` 和 `./dist/credport install`。保留已有的同名程序，不自动覆盖或更改登录脚本。下文的 `credport` 均使用 `~/.local/bin/credport`，无需依赖 PATH。
+2. 按 [v0.3.0 下载安装说明](https://github.com/hunya-ops/credport/blob/v0.3.0/README.md#下载安装) 在临时目录下载并校验，或从可信源码执行 `python3 build.py` 和 `./dist/credport install`。保留已有的同名程序，不自动覆盖或更改登录脚本。下文的 `credport` 均使用 `~/.local/bin/credport`，无需依赖 PATH。
 3. 执行 `credport --version`、`credport providers list --json` 和 `credport doctor`。初次安装缺少映射时 `doctor` 返回 1，仍可继续安装规则。单独报告加解密自检失败或工具缺失。
 4. Codex 选 `codex`，Antigravity Hub 选 `antigravity`。将下列命令中的 `CLIENT` 换为对应名称，依次执行 `credport agent install CLIENT --dry-run`、`credport agent install CLIENT` 和 `credport agent status CLIENT`。仅要求安装程序时跳过此步。若规则有冲突，保留原文并报告文件路径。
-5. 请用户在自己的终端开启 [SSH 隧道和管理页](https://github.com/hunya-ops/credport/blob/v0.2.1/README.md#从-mac-管理-linux-服务器)，自行录入凭据。不要代收访问码、Token 或私钥，不要导入示例数据。随后复查 `doctor`。分别报告已安装的程序、规则、缺失项及实际核验过的远端身份。
+5. 请用户在自己的终端开启 [SSH 隧道和管理页](https://github.com/hunya-ops/credport/blob/v0.3.0/README.md#从-mac-管理-linux-服务器)，自行录入凭据。不要代收访问码、Token 或私钥，不要导入示例数据。随后复查 `doctor`。分别报告已安装的程序、规则、缺失项及实际核验过的远端身份。
 6. 请用户新开会话并给出已登记的目标，例如“只查本机配置，告诉我这个仓库会用哪个 GitHub 账号”。核对实际工具调用是否先发现服务并匹配目标。再用未登记目标确认会停止。规则文件完整只代表安装成功。
 
 ## 更新已有安装
 
 用户要求升级时，在可信新版目录用 `./dist/credport upgrade --dry-run` 检查当前版本和目标，确认后执行 `./dist/credport upgrade`。不直接删除原程序或重录凭据。再用 `~/.local/bin/credport --version` 和 `~/.local/bin/credport providers list --json` 验证实际安装结果。
 
-升级程序会保留原有规则。若已启用的客户端报告规则 v1，按首次接入第 4 步预览并更新到 v2，保留用户修改的规则并报告冲突。新建会话后再验证行为。
+升级程序会保留原有规则。若已启用的客户端报告规则 v1 或 v2，按首次接入第 4 步预览并更新到 v3，保留用户修改的规则并报告冲突。新建会话后再验证行为。
+
+## 已接入 MCP 时
+
+1. 确认使用用户信任的 `credport` MCP 服务。查询提交身份、Zone 或 GitLab 项目时优先用 `resolve_target`，只传 `service` 和 `target`。参数示例为 `{"service":"cloudflare","target":"app.example.com"}`。GitHub 使用完整 GitHub.com 仓库 URL，GitLab 使用本地配置名。
+2. 只有用户要求且允许联网时才使用 `verify_target`。此工具需要单独启用和逐目标授权，只验证只读访问。不要据此推断写权限。
+3. 如果拒绝访问、身份绑定已变、审批未完成或调用失败，停止相关操作，报告具体限制。不要自行运行 `mcp grant`、开启核验、修改沙箱、切换默认账号或绕过拒绝使用 CLI。用户可在可信终端按[接入指南](README.md#用-mcp-查询已授权目标)核对授权。
+4. MCP 不提供通用命令、令牌导出、授权管理或写入工具。未接入 MCP 时，使用下面的 CLI 发现与匹配流程。
 
 ## 沙箱与权限
 

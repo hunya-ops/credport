@@ -116,7 +116,7 @@ class Providers(unittest.TestCase):
         self.assertEqual(profiles.validate(doc), doc)
 
     def test_duplicate_reserved_and_invalid_services(self):
-        for attr, value in [('id', 'providers'), ('id', 'upgrade'), ('id', 'github'), ('alias', 'gh-repo'),
+        for attr, value in [('id', 'providers'), ('id', 'upgrade'), ('id', 'mcp'), ('id', 'github'), ('alias', 'gh-repo'),
                             ('alias', 'github'), ('id', '../unknown'), ('credentials', {'bad': 'bad'})]:
             invalid = type('Invalid', (providers.Cloudflare,), {attr: value})
             with self.subTest(attr=attr, value=value), self.assertRaises(ValueError):

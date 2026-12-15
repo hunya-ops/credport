@@ -80,6 +80,35 @@ def main():
         # Prove a stored value reaches only the intended child, without printing it.
         import hashlib
         digest = hashlib.sha256(value).hexdigest()
+        # Exercise the installed stdio server and real vault, substituting only the HTTPS endpoint.
+        run('mcp', 'grant', 'cloudflare', 'app.example.com', '--verify')
+        verify = """
+import hashlib, json, sys
+sys.path.insert(0, sys.argv[1])
+import http_service, mcp_server
+def fake_zone(host, path, headers):
+    assert host == 'api.cloudflare.com' and path == '/client/v4/zones/' + 'b' * 32
+    token = headers['Authorization'].removeprefix('Bearer ')
+    assert hashlib.sha256(token.encode()).hexdigest() == sys.argv[2]
+    return dict(success=True, result=dict(account=dict(id='a'*32), id='b'*32, name='example.com', ignored=token))
+http_service.request_json = fake_zone
+mcp_server.serve(sys.stdin.buffer, sys.stdout, True)
+"""
+        messages = [
+            dict(id=1, method='initialize', params=dict(protocolVersion='2025-11-25')),
+            dict(method='notifications/initialized'),
+            dict(id=2, method='tools/call', params=dict(name='verify_target',
+                 arguments=dict(service='cloudflare', target='app.example.com'))),
+        ]
+        request = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + '\n' for msg in messages)
+        check = subprocess.run([sys.executable, '-I', '-c', verify, app, digest], input=request.encode(),
+                               cwd=project, env=env, capture_output=True, timeout=35)
+        if check.returncode or check.stderr or value in check.stdout:
+            sys.exit('MCP credential isolation failed')
+        result = json.loads(check.stdout.splitlines()[-1])['result']
+        if result['isError'] or not json.loads(result['content'][0]['text'])['verified']:
+            sys.exit('MCP synthetic Zone verification failed')
+        print('PASS  MCP stdio with host decryption and simulated HTTPS')
         child = ("import hashlib,os,sys; "
                  "sys.exit(hashlib.sha256(os.environ['CLOUDFLARE_API_TOKEN'].encode()).hexdigest() != "
                  + repr(digest) + ")")

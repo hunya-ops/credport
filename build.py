@@ -14,7 +14,8 @@ from providers import DEFINITIONS, NATIVE
 from runtime import VERSION
 
 MODULES = ('__main__', 'profiles', 'vault', 'agent', 'runtime', 'providers', 'commands', 'console',
-           'http_service', 'agent_rules', 'diagnostics', 'installer', *(provider.id for provider in NATIVE))
+           'http_service', 'agent_rules', 'diagnostics', 'installer', 'mcp_access', 'mcp_server',
+           *(provider.id for provider in NATIVE))
 ASSETS = ('index.html', 'app.js', 'style.css')
 
 
@@ -50,7 +51,7 @@ def release():
     names = ['.gitignore', '.python-version', 'README.md', 'USAGE-AI.md', 'docs/provider-design.md', 'build.py',
              'dist/credport', 'dist/SHA256SUMS', 'tests/test_migration.py',
              'tests/test_routing.py', 'tests/test_providers.py', 'tests/test_http_service.py',
-             'tests/test_diagnostics.py', 'tests/system_smoke.py', 'tests/agent_smoke.py']
+             'tests/test_diagnostics.py', 'tests/test_mcp.py', 'tests/system_smoke.py', 'tests/agent_smoke.py']
     names.extend(f'web/{asset}' for asset in ASSETS)
     names.extend(['tests/test_console.py', 'AGENTS.md'])
     names.extend(f'src/{module}.py' for module in MODULES)

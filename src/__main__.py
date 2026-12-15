@@ -11,6 +11,7 @@ import warnings
 import agent_rules
 import commands
 from diagnostics import doctor
+import mcp_server
 import profiles
 from providers import ALIASES, REGISTRY
 from runtime import ConfigError, VERSION
@@ -55,6 +56,7 @@ def main():
         alias = f'，等同 {provider.alias}' if provider.alias else ''
         actions.add_parser(key, help=f'{provider.title} 操作{alias}')
     commands.add_discovery(actions)
+    mcp_server.add_cli(actions)
     agent = actions.add_parser('agent', help='管理 Agent 用户级规则和检查当前运行环境')
     modes = agent.add_subparsers(dest='mode', required=True)
     check = modes.add_parser('doctor', help='检查当前进程的映射读取、凭据文件权限和加解密能力')
@@ -89,6 +91,8 @@ def main():
     args = parser.parse_args(argv)
     if args.action == 'providers':
         return commands.discover(args)
+    if args.action == 'mcp':
+        return mcp_server.run(args)
     if args.action == 'agent':
         if args.mode == 'doctor':
             return doctor(agent=True, as_json=args.json)

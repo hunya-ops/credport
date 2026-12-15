@@ -239,7 +239,12 @@ class Migration(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), initial)
                 self.cli('agent', 'install', client)
                 self.assertEqual(path.read_bytes(), prefix + agent_rules.RULES)
-                self.assertIn('v2', self.cli('agent', 'status', client))
+                self.assertIn('v3', self.cli('agent', 'status', client))
+                path.write_bytes(prefix + agent_rules.RULES_V2)
+                self.assertIn('v2', self.cli('agent', 'status', client, status=1))
+                self.assertIn('resolve_target', self.cli('agent', 'install', client, '--dry-run'))
+                self.cli('agent', 'install', client)
+                self.assertEqual(path.read_bytes(), prefix + agent_rules.RULES)
                 changed = initial.replace(b'providers list', b'edited')
                 path.write_bytes(changed)
                 for action in ('install', 'uninstall', 'status'):
