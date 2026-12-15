@@ -1,0 +1,226 @@
+# CredPort 用户指南
+
+[返回首页](README.md) · [给 Agent 的操作指南](USAGE-AI.md) · [下载 v0.4.0](https://github.com/hunya-ops/credport/releases/tag/v0.4.0)
+
+第一次使用建议先跑通一个目标。例如，登记 `example.com`，只允许 Agent 查询 `app.example.com`，再用另一个子域验证拒绝行为。下面的账号、域名、仓库和 ID 都是示例，请换成自己的目标。
+
+[安装与配置](#安装与配置) · [目标授权与撤销](#目标授权与撤销) · [新会话验收](#新会话验收) · [日常命令](#日常命令) · [远端核验](#可选的远端核验) · [升级](#升级已安装的程序) · [迁移](#迁移到新服务器) · [排障](#排障)
+
+## 安装与配置
+
+先按[下载安装](README.md#下载安装)在 Linux 服务器上安装程序。在可信终端运行以下命令，后文用 `credport` 指代当前用户的 `~/.local/bin/credport`。第一行只影响当前终端。
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+credport --version
+credport providers list
+```
+
+同一台机器上的不同 Linux 用户各有一份配置。用哪个用户运行 Agent，就用哪个用户安装和录入。只有本地匹配需求时，先登记映射即可。需要使用凭据时再检查系统加解密能力。
+
+### 录入第一项配置
+
+在有浏览器的 Linux 本机，可以在自己的终端运行 `credport ui`。远程服务器请用[SSH 隧道](README.md#从-mac-管理-linux-服务器)。服务只监听回环地址。若端口被占用，将隧道两端的 `8743` 改成同一个空闲端口，并用 `credport ui --port 新端口` 启动。
+
+1. 在浏览器打开 [http://127.0.0.1:8743](http://127.0.0.1:8743)，输入终端显示的一次性访问码。访问码只交给该页面，别发给 Agent。
+2. 选择「添加配置」，选服务，按下表填入映射，点击「保存配置」。
+3. 如需远端访问，在对应条目点击「录入」。输入 Token 或选择无口令的 SSH 私钥文件，点击「加密保存」。轮换时选「替换」。
+4. 用页面的「刷新」获取最新列表。点击「退出」停止服务，空闲 15 分钟也会结束。若刷新了浏览器标签页，重新启动服务获取新访问码。
+
+| 服务 | 保存配置时填写 | 需要使用远端时录入 |
+| --- | --- | --- |
+| GitHub | 主机（如 `github.com`）、账号（如 `alice`）、唯一的 SSH 别名（如 `github-alice`）、提交姓名和已确认的邮箱 | API 和 gh 用 API Token，Git 远程操作用 SSH 私钥。完整的 `github check` 需要两者 |
+| Cloudflare | Account ID、用途（如 `dev`）、每行一组的域名和 Zone ID，中间用空格分隔。两个 ID 均为 32 位十六进制 | 同一组内的 Zone 共用一个 API Token。用途名称不决定权限，核对 Token 实际资源范围 |
+| GitLab.com | 配置名（如 `docs`）、数字用户 ID 和项目 ID。更换用户或项目时新建配置 | 有权读取当前用户和目标项目的个人访问令牌 |
+
+**如何判断结果**　「已保存」表示本地密文文件存在且通过权限检查。用 `credport doctor` 检查本地依赖和加解密能力，用[日常命令](#日常命令)确认远端身份。「移除」只移除映射，仍保留本机密文。要停用凭据，请同时检查 MCP 授权，并到服务商处撤销相应 Token 或 SSH 公钥。
+
+### 接入模式和文件位置
+
+只用管理页和命令行可以跳过本节。希望 Agent 跨项目使用 CredPort 时，推荐 `agent setup`。下面以 Codex 为例，Hub 用户将三个命令中的 `codex` 换成 `antigravity`（也接受 `antigravity-hub`）。
+
+```bash
+credport agent setup codex --dry-run
+credport agent setup codex
+credport agent setup codex --check
+```
+
+预览显示将更改的文件。正式执行会安装缺少的程序和 v3 用户规则，检查本地 MCP 服务能否启动并列出工具，再合并配置。重复执行跳过相同内容。遇到同名冲突会停止，写入或握手失败会尝试恢复本次变更。已有不同版本的程序时先[升级](#升级已安装的程序)。
+
+| 客户端 | 规则 | MCP 服务 |
+| --- | --- | --- |
+| Codex | 在 `$CODEX_HOME` 下优先使用非空的 `AGENTS.override.md`，否则更新 `AGENTS.md`。默认目录为 `~/.codex` | 在同目录的 `config.toml` 追加 `mcp_servers.credport`，保留原文和注释 |
+| Antigravity Hub | `~/.gemini/config/rules/credport.md`，使用 `trigger: always_on` | 合并 `~/.gemini/config/mcp_config.json` 中的 `mcpServers.credport`。保留其他字段，JSON 排版可能变化 |
+
+Hub 2.40.1 的终端沙箱可以写入 `~/.local/bin`。因此一键接入会在受保护的 `~/.gemini/config/` 下保存独立的 `credport-mcp.pyz`，由宿主 `/usr/bin/python3 -I` 启动。此服务通过标准输入输出通信，无需开放端口或把密钥写进客户端配置。
+
+其他接入方式按需选择。
+
+- **只安装规则**　程序已安装时运行 `credport agent install codex --dry-run`，确认后去掉 `--dry-run`，再用 `credport agent status codex` 检查。Hub 同样替换客户端名。此方式不配置 MCP，终端沙箱仍可能隐藏映射。
+- **手动管理 MCP**　`credport mcp config codex` 和 `credport mcp config antigravity` 只打印配置片段，引用 `~/.local/bin/credport` 的绝对路径。确认目录可信后，仅合并对应的服务条目，不覆盖整个文件。已用 setup 的 Hub 请保留独立副本，勿再套用此片段。手动配置与默认值不同会让 setup 报告冲突。
+
+## 目标授权与撤销
+
+MCP 的授权列表初始为空。请你在可信终端按需选择下列命令。授权前先登记对应映射，组织仓库用 `--user` 固定账号。
+
+```bash
+credport mcp grant github https://github.com/alice/site
+credport mcp grant github https://github.com/team/project --user alice
+credport mcp grant cloudflare app.example.com
+credport mcp grant gitlab docs
+credport mcp list
+```
+
+- 每项授权只覆盖一个仓库、一个完整域名或一个配置名。例如 `app.example.com` 和 `test.example.com` 可匹配同一个 Zone，但前者的授权不覆盖后者。
+- 同一 Linux 用户的不同客户端共用目标授权列表。客户端对工具的审批独立管理。MCP 授权只约束 MCP 请求，不能限制本就能直接运行 CLI 和读取用户文件的进程。
+- 每次请求都会核对当前绑定。账号、提交信息、Zone 或项目发生变化后，先确认新的绑定，再用原授权命令加 `--replace` 更新。单纯轮换 Token 不改变目标绑定。
+
+停止某个目标的查询，下一次请求即生效。
+
+```bash
+credport mcp revoke cloudflare app.example.com
+credport mcp list
+```
+
+## 新会话验收
+
+先检查对应客户端的 `--check` 输出是否显示本机握手通过、发现 `resolve_target`。初始授权数为零时握手也能通过。完成目标授权后，在新会话中用自然语言提问并查看工具记录。
+
+| 你可以这样问 | 预期结果 |
+| --- | --- |
+| 只查本机配置，app.example.com 属于哪个 Zone？ | 调用 `credport` 的 `resolve_target`，返回最具体的已登记 Zone 和 ID。`verified: false` 表示只查了本地 |
+| test.example.com 呢？只查本地。 | 若未单独授权，应收到拒绝并停止，不改用其他账号或 CLI |
+| 给 https://github.com/alice/site 提交时会用谁的身份？先不要提交。 | 已授权时返回账号、姓名和邮箱，不产生提交 |
+
+**Hub 2.40.1 首次审批**　在 macOS 桌面端通过 SSH 连接 Linux 时，Hub 会自动发现新增配置，已有对话可能要到下一轮才显示。打开 Settings → Projects → 当前项目 → Customizations → Mcp Tools 检查工具。即使使用 Auto，首次查询也可能需要交互审批。核对来源后，可以只对 `credport/resolve_target` 选择“始终允许”。在 Settings → General → MCP Tools 查看或撤销。无需全局放行。`agy` CLI 自己的权限设置不能替代 Hub 的审批。
+
+### 可选的远端核验
+
+只有想让 Agent **联网确认目标可读**时才需要。默认 `resolve_target` 不解密凭据。启用 `verify_target` 需要同时满足下面两项。
+
+1. 在可信终端确认绑定，为具体目标增加只读核验授权。已有本地授权时可用 `credport mcp grant cloudflare app.example.com --verify --replace`。
+2. 在客户端对应的 CredPort 服务启动参数末尾追加 `--enable-verify`，重新加载服务。保留原有程序路径和其他参数。客户端可能还会请求单独审批。自定义后需手动维护这项服务配置。
+
+核验只发固定 HTTPS GET。GitHub.com 核对 API 用户和仓库，Cloudflare 核对 Zone 和账户，GitLab.com 核对用户和项目。`verified: true` 仅证明本次读取与绑定相符，不能证明能写入、推送或部署。只收回远端核验时执行 `credport mcp grant cloudflare app.example.com --replace`，保留本地查询。
+
+## 日常命令
+
+以下示例使用完整服务名。先运行 `credport providers list` 或 `credport providers describe github` 查看当前版本支持的操作，二者也支持 `--json`。`resolve` 只查询本地映射。其他命令的联网、写入和子进程行为请先核对。
+
+### GitHub
+
+个人仓库按主机和 owner 匹配已登记账号。组织仓库或指定其他账号时，每条命令都显式传 `--user`。先检查本地匹配。
+
+```bash
+credport github resolve --repo https://github.com/alice/site
+credport github resolve --repo https://github.com/team/project --user alice
+```
+
+首次使用 SSH 前，请对照 [GitHub 官方指纹](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)核对主机。下面的命令禁用身份认证，只在指纹一致时确认写入 `known_hosts`。随后提示认证失败属于预期。已有可信记录可跳过。
+
+```bash
+ssh -F /dev/null -o IdentityAgent=none -o IdentityFile=none -o PreferredAuthentications=none -o StrictHostKeyChecking=ask -T git@github.com
+```
+
+实际联网时，按需要选择命令。最后一条须在对应的本地仓库中执行，会更新远程跟踪分支。
+
+```bash
+credport github check --repo https://github.com/alice/site
+credport github api --repo https://github.com/alice/site GET 'repos/{owner}/{repo}/issues'
+credport github run --repo https://github.com/alice/site -- gh pr list
+credport github git --repo https://github.com/alice/site -- git fetch origin
+```
+
+- `check` 核验提交身份、API 登录、目标仓库和 SSH 实际登录。`--account-only` 仅跳过目标仓库核验。API 身份、提交作者和 SSH 身份需要分别确认。
+- `git` 支持常用本地命令和 clone、fetch、pull、push。克隆时用 `-- git clone [目标目录]`，URL 来自外层 `--repo`。其他远程命令紧跟 remote 名。推送前检查实际提交和 push URL。
+- 远程 Git 使用标准端口 22，严格核验主机密钥，每次临时加载一把 SSH 私钥。自定义 SSH 配置、跳板机或常驻 Agent 不会自动沿用。
+- `run` 只接受受支持的 gh 子命令，如 `pr`、`issue`、`release`、`run`、`workflow`。不要再用 gh 参数覆盖仓库或主机。`api` 仅允许目标仓库路径及 `GET /user`。
+
+### Cloudflare
+
+如果同时登记了 `example.com` 和 `dev.example.com`，查询 `cdn.dev.example.com` 会匹配后者。请指定完整的自有域名。第二条需要相应的 Zone Read 权限。第三条使用当前项目中已安装且可信的 Wrangler。
+
+```bash
+credport cloudflare resolve --domain app.example.com
+credport cloudflare api --domain app.example.com GET '/zones/{zone_id}'
+credport cloudflare run --domain app.example.com -- ./node_modules/.bin/wrangler whoami
+```
+
+`api` 仅访问匹配的账户、Zone 路径及 `GET /user/tokens/verify`，支持 `{account_id}` 和 `{zone_id}`。GitHub 和 Cloudflare 的 API 命令均支持 GET、POST、PUT、PATCH、DELETE，可用 `--data-file` 提供 JSON 请求体。提交写操作前核对目标、权限及影响。
+
+`run` 会将 Token、Account ID 和 Zone ID 注入子进程。只对可信程序、脚本及依赖执行。输出脱敏仅覆盖原样出现的 Token，不能阻止不可信程序读取或传出凭据。
+
+### GitLab.com
+
+`docs` 是用户在管理页填写的配置名。第二条先读取当前用户并核对数字 ID，再查询指定项目。核对项目 ID 后返回 `id` 和 `path_with_namespace`。目前仅支持 GitLab.com，不支持自建实例、写入或任意命令。
+
+```bash
+credport gitlab resolve --profile docs
+credport gitlab call project --profile docs
+```
+
+## 凭据和数据存放
+
+| 路径 | 内容 | 换机时怎么处理 |
+| --- | --- | --- |
+| `~/.config/credport/profiles.json` | 账号、邮箱、域名、服务 ID 和凭据引用等映射 | 私下导出和导入，不提交到仓库 |
+| `~/.config/credport/credentials/` | 主机和用户绑定的加密凭据，目录 0700、文件 0600 | 从可信来源重新录入，复制密文无法完成迁移 |
+| `~/.config/credport/mcp.json` | 精确目标授权与绑定摘要 | 在新机重新核对、逐项授权 |
+
+也可以在可信终端用 `credport doctor` 查看引用，按实际值运行 `credport put github/github.com/alice`，在隐藏提示中输入 Token。轮换时加 `--replace`。SSH 私钥仅通过标准输入传递，例如 `credport put ssh/github.com/alice < "$HOME/.ssh/id_ed25519"`，文件必须是可直接加载的无口令密钥。
+
+请勿把明文写入命令参数、项目、聊天或日志。页面不提供已保存密钥的查看功能。本机 root 或已控制当前用户的程序仍可使用这些凭据。
+
+## 升级已安装的程序
+
+按[下载步骤](README.md#下载安装)取得并校验新版程序。在运行到 `chmod 755 credport` 后，用以下命令替换下载脚本中的 `./credport install`。也可在已核验的源码包的 `dist/` 目录中执行。
+
+```bash
+./credport upgrade --dry-run
+./credport upgrade
+~/.local/bin/credport --version
+```
+
+升级保留别名、规则、映射和密文。遇到未知程序、符号链接、多重硬链接或降级会停止。需要兼容命令名时，安装或升级显式加 `--aliases` 创建 `gh-repo`、`cf-domain`。已有同名程序时省略该参数，避免冲突。
+
+- 使用一键接入的客户端，升级后重跑对应的 `agent setup`，再用 `--check` 复核，重新加载运行中的 MCP 服务。Hub 独立副本需要这次同步。
+- 只装了规则时，用 `agent install` 预览并更新未编辑的 v1 或 v2 规则到 v3。若已有手动配置、测试用 `env.HOME` 或 `--enable-verify`，请先核对实际启动命令和目标目录，避免误切到其他数据。
+
+## 迁移到新服务器
+
+关停旧机前，先确认可从可信来源恢复各 Token 和 SSH 私钥。无法恢复的凭据需在旧机可用时安排补发或轮换。
+
+**旧机**　校验后导出到新文件，默认权限为 0600，已有同名文件时拒绝覆盖。
+
+```bash
+credport export --check
+credport export "$HOME/credport-profiles.json"
+```
+
+从旧的 GitHub 和 Cloudflare 工具迁入时，给两条 `export` 命令加 `--legacy`，只读 `~/.config/github/accounts.json` 和 `~/.config/cloudflare/domains.json`。空列表也可在网页选择「导入本机映射」。这些操作不会迁移旧密钥。
+
+**新机**　完成[安装](README.md#下载安装)后，通过可信私有通道将导出的映射传到目标用户主目录，再执行以下命令。
+
+```bash
+~/.local/bin/credport import "$HOME/credport-profiles.json"
+~/.local/bin/credport doctor
+```
+
+若新机已有映射，先另行导出备份。`import --replace` 会整体替换映射并保留密文。按检查结果恢复凭据，逐项授权并[验证新会话](#新会话验收)。确认新机可以完成所需操作后再停用旧机。
+
+## 排障
+
+| 现象 | 怎么查 |
+| --- | --- |
+| `setup --check` 通过但查不到目标 | 检查运行 Agent 的系统用户、客户端工具列表和 `credport mcp list`。握手成功不代表已授权 |
+| 提示目标未获授权或绑定改变 | 核对完整目标和当前身份。要更新绑定时由用户核对后执行 `grant … --replace` |
+| Hub 一直等待 | 到交互界面检查审批卡片。不要关闭沙箱或放行所有工具 |
+| 报告同名 MCP 服务冲突 | 保留原配置。核对是否指向以前的测试目录或自定义命令。确定要改用默认配置后，仅移除对应的旧服务条目再执行 setup |
+| 规则目录只读或沙箱里看不见文件 | 在相同系统用户的可信终端运行 `credport agent doctor` 对照。不要据此重录凭据或放开整个主目录 |
+| `doctor` 返回 1 | 新机还未录入全部凭据时很常见。核对映射、依赖、文件权限和 systemd 用户凭据服务。随机值加解密自检不会验证已有 Token 是否有效 |
+| 本地查询正确，远端返回拒绝 | 分别检查身份、资源范围和服务端权限。只读核验通过也不能证明有写权限 |
+
+### 停用接入
+
+1. 仅收回某个目标时用 `mcp revoke`。停用整个客户端的 MCP 时，从对应配置中移除 `credport` 服务，撤销工具审批并重启客户端。Hub 确认没有其他引用后可移除 `~/.gemini/config/credport-mcp.pyz`。
+2. 另行移除规则时用 `credport agent uninstall codex --dry-run` 预览，确认后去掉 `--dry-run`。Hub 用户替换客户端名。此命令保留程序、MCP 配置、映射和密文。

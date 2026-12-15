@@ -49,7 +49,8 @@ def build(target):
 def release():
     root = f'credport-{VERSION}'
     target = ROOT / 'dist' / (root + '.tar.gz')
-    names = ['.gitignore', '.python-version', 'README.md', 'USAGE-AI.md', 'docs/provider-design.md', 'build.py',
+    names = ['.gitignore', '.python-version', 'README.md', 'USAGE-USER.md', 'USAGE-AI.md',
+             'docs/provider-design.md', 'build.py',
              'dist/credport', 'dist/SHA256SUMS', 'tests/test_migration.py',
              'tests/test_routing.py', 'tests/test_providers.py', 'tests/test_http_service.py',
              'tests/test_diagnostics.py', 'tests/test_mcp.py', 'tests/test_agent_setup.py',

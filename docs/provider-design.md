@@ -1,8 +1,15 @@
 # CredPort 服务扩展与 Agent 接入方案
 
-> 2026-12-15 · Codex 与 Antigravity Hub 两轮评审后的建议 · 基于 v0.1.0（02899d0）
->
-> 已实现内置服务注册表、离线查询、声明式只读服务、GitLab.com 试点和 Codex、Antigravity Hub 规则管理。两个客户端都已用真实模型和虚构目标验证本地命令选择，真实 GitLab.com 访问仍待实测。使用单一映射文件，不要求跨版本复用旧密文或支持降级。
+[首页](../README.md) · [用户指南](../USAGE-USER.md) · [Agent 操作指南](../USAGE-AI.md)
+
+本文面向服务维护者。原方案基于 v0.1.0，经 Codex 与 Antigravity Hub 两轮评审。到 v0.4.0 已实现内置注册表、离线发现、声明式只读服务、GitLab.com 试点、客户端规则和本地 MCP 接入。[客户端验证进度](#客户端验证进度)记录了实测范围。真实 GitLab.com 访问仍待实测。
+
+## 在当前版本添加服务
+
+1. 先确定目标选择方式、映射字段、凭据引用和远端身份核验规则。已有服务只增加账号或域名时，直接[添加配置](../USAGE-USER.md#录入第一项配置)。
+2. 对于固定 HTTPS GET、单 Token 和数字 ID 的服务，参考 [GitLab 定义](../src/services/gitlab.json)，在 `src/services/` 新建同名 JSON，在 [providers.py](../src/providers.py) 的 `HTTP_HOSTS` 登记服务 ID 和可信主机。服务 ID 以小写字母开头，只含小写字母、数字和下划线。认证可用 `header` 配合 `PRIVATE-TOKEN` 或 `X-API-Key`，或用 `bearer` 配合 `Authorization`。响应须包含整数 `id`，其他输出字段为字符串。
+3. 对需要 SSH、签名、多步认证或写入的服务，新增内置 Python 适配器，维护注册表、映射校验、导入导出和凭据绑定测试。表单从服务定义生成。程序只使用打包时包含的定义。
+4. 离线测试应覆盖匹配成功、错误身份、权限拒绝与敏感信息过滤。执行[构建和测试](../README.md#从源码构建和测试)，再用 `providers describe` 核对目标、操作及副作用。需要 Agent 通过 MCP 查询时，还要显式实现[目标授权和输出限制](#mcp-的授权边界)。
 
 ## 结论
 
