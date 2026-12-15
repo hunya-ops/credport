@@ -32,7 +32,8 @@ def main():
             project.mkdir(exist_ok=True)
             data = run(codex, 'debug', 'prompt-input', '检查当前项目使用的仓库身份。', cwd=project)
             text = json.dumps(json.loads(data), ensure_ascii=False)
-            if text.count('credport providers list --json') != count:
+            if any(text.count(command) != count for command in
+                   ('credport providers list --json', 'credport agent doctor --json')):
                 raise SystemExit('Codex 新会话输入中的服务发现规则数量异常。')
 
         run(APP, 'install')

@@ -70,6 +70,9 @@ def main():
                                    env=env, cwd=root, timeout=10, check=True)
         run('put', 'ssh/github.com/alice', data=ephemeral.stdout)
         run('doctor')
+        report = json.loads(run('agent', 'doctor', '--json', cwd=project))
+        if not report['ready'] or report['credential_files'] != {'ok': 4} or report['systemd_creds'] != 'ok':
+            sys.exit('Unexpected agent diagnostics')
         files = list((Path(root) / '.config/credport/credentials').iterdir())
         if len(files) != 4 or any(f.stat().st_mode & 0o777 != 0o600 or value in f.read_bytes()
                                   or b'PRIVATE KEY' in f.read_bytes() for f in files):

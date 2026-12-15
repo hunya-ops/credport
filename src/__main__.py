@@ -4,50 +4,17 @@ import json
 import os
 from pathlib import Path
 import resource
-import shutil
 import subprocess
 import sys
 import warnings
 
 import agent_rules
 import commands
+from diagnostics import doctor
 import profiles
 from providers import ALIASES, REGISTRY
 from runtime import ConfigError, VERSION
 import vault
-
-
-def doctor():
-    doc = profiles.current() if profiles.CONFIG.exists() else None
-    ready = doc is not None
-    if doc is None:
-        print('尚未导入映射，请执行 credport import <文件>。')
-    else:
-        print(profiles.summary(doc))
-    dependencies = {tool for key, provider in REGISTRY.items() if doc is None or key in doc
-                    for tool in provider.dependencies}
-    for name in sorted(dependencies):
-        if not shutil.which(name):
-            print('缺少工具', name)
-            ready = False
-    try:
-        vault.encrypt('probe', os.urandom(32))
-    except (OSError, subprocess.TimeoutExpired, ConfigError):
-        print('systemd-creds 自检失败，请检查 systemd 256+、主机密钥和用户凭据服务。')
-        ready = False
-    else:
-        print('systemd-creds 随机数据加解密通过。')
-    for ref in profiles.references(doc or {}):
-        try:
-            vault.private_path(vault.STORE, directory=True)
-            vault.private_path(vault.STORE / vault.credential_name(ref))
-        except ConfigError:
-            ready = False
-            print(f'缺失或权限异常    credport put {ref}')
-        else:
-            print('文件已就绪       ', ref)
-    print('仅检查本机环境与凭据文件，远端身份和权限需另行核验。')
-    return 0 if ready else 1
 
 
 def put(ref, replace):
@@ -88,8 +55,10 @@ def main():
         alias = f'，等同 {provider.alias}' if provider.alias else ''
         actions.add_parser(key, help=f'{provider.title} 操作{alias}')
     commands.add_discovery(actions)
-    agent = actions.add_parser('agent', help='管理 Agent 用户级使用规则')
+    agent = actions.add_parser('agent', help='管理 Agent 用户级规则和检查当前运行环境')
     modes = agent.add_subparsers(dest='mode', required=True)
+    check = modes.add_parser('doctor', help='检查当前进程的映射读取、凭据文件权限和加解密能力')
+    check.add_argument('--json', action='store_true', help='只输出汇总状态，不列出账号和凭据引用')
     for mode, label in [('install', '安装规则'), ('status', '检查规则'), ('uninstall', '移除规则')]:
         rule = modes.add_parser(mode, help=label)
         rule.add_argument('client', choices=agent_rules.CLIENTS)
@@ -121,6 +90,8 @@ def main():
     if args.action == 'providers':
         return commands.discover(args)
     if args.action == 'agent':
+        if args.mode == 'doctor':
+            return doctor(agent=True, as_json=args.json)
         return agent_rules.run(args)
     if args.action == 'ui':
         import console

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from profiles import BASE
-from runtime import ConfigError
+from runtime import ConfigError, access_status
 
 
 STORE = BASE / 'credentials'
@@ -16,6 +16,18 @@ STORE = BASE / 'credentials'
 
 class CredentialError(ConfigError):
     pass
+
+
+class StorageError(CredentialError):
+    def __init__(self, status):
+        self.status = status
+        message = {
+            'not_found': '当前进程未找到凭据目录或文件，沙箱可能隐藏了路径。',
+            'permission_denied': '当前进程没有读取凭据的权限，请核对目录权限和沙箱限制。',
+            'unreadable': '当前进程无法检查凭据存储。',
+            'unsafe': '凭据存储的类型、所有者或权限不符合要求。',
+        }[status]
+        super().__init__(message + '请在可信终端复查 credport doctor，勿直接重录。')
 
 
 def credential_name(reference):
@@ -27,11 +39,13 @@ def credential_name(reference):
 def private_path(path, directory=False):
     try:
         metadata = path.lstat()
-    except OSError:
-        raise CredentialError('凭据存储缺失或不可读取。') from None
+    except OSError as error:
+        raise StorageError(access_status(error)) from None
     valid_type = stat.S_ISDIR(metadata.st_mode) if directory else stat.S_ISREG(metadata.st_mode)
     if not valid_type or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
-        raise CredentialError('凭据存储的类型、所有者或权限不符合要求。')
+        raise StorageError('unsafe')
+    if not os.access(path, os.R_OK | (os.X_OK if directory else 0)):
+        raise StorageError('permission_denied')
 
 
 def read_secret(reference):

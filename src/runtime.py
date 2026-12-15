@@ -5,11 +5,20 @@ import subprocess
 import sys
 import threading
 
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 
 
 class ConfigError(ValueError):
     pass
+
+
+def access_status(error):
+    # A sandbox can hide a real path with ENOENT. Only report what this process saw.
+    if isinstance(error, FileNotFoundError):
+        return 'not_found'
+    if isinstance(error, PermissionError):
+        return 'permission_denied'
+    return 'unreadable'
 
 
 def unique_object(pairs):

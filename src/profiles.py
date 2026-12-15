@@ -7,12 +7,21 @@ from pathlib import Path
 import re
 import tempfile
 
-from runtime import ConfigError, unique_object
+from runtime import ConfigError, access_status, unique_object
 import providers
 
 
 BASE = Path.home() / '.config/credport'
 CONFIG = BASE / 'profiles.json'
+
+
+class MappingAccessError(ConfigError):
+    def __init__(self, error):
+        self.status = access_status(error)
+        reason = {'not_found': '当前进程未找到', 'permission_denied': '当前进程没有权限读取',
+                  'unreadable': '当前进程无法读取'}[self.status]
+        super().__init__(f'{reason}映射文件 {CONFIG}。沙箱可能限制访问，无法判断目标是否登记。'
+                         '请用同一用户在可信终端复查 credport agent doctor，勿据此重新导入或录入凭据。')
 
 
 def parse_accounts(data):
@@ -99,9 +108,13 @@ def parse_domains(data):
 def read_json(path):
     try:
         return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
-    except OSError:
-        raise ConfigError(f'无法读取 {path}，请核对路径或先执行 credport import。') from None
-    except (UnicodeError, json.JSONDecodeError):
+    except OSError as error:
+        if path == CONFIG:
+            raise MappingAccessError(error) from None
+        raise ConfigError(f'无法读取 {path}，请核对文件路径和读取权限。') from None
+    except ConfigError:
+        raise
+    except (ValueError, RecursionError):
         raise ConfigError(f'{path} 不是有效的 UTF-8 JSON。') from None
 
 

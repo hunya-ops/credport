@@ -6,20 +6,20 @@ CredPort 在本机加密保存凭据。GitHub 按仓库 URL 选择账号、提�
 
 可以把这句话交给新服务器上的 Codex 或 Antigravity Hub。
 
-> 请按 https://github.com/hunya-ops/credport/blob/v0.2.0/USAGE-AI.md 安装 CredPort，给当前客户端启用用户级规则。以后使用凭据先通过 CredPort 匹配目标。缺少凭据时告诉我如何安全录入，别在聊天里索要密钥。
+> 请按 https://github.com/hunya-ops/credport/blob/v0.2.1/USAGE-AI.md 安装 CredPort，给当前客户端启用用户级规则。以后使用凭据先通过 CredPort 匹配目标。缺少凭据时告诉我如何安全录入，别在聊天里索要密钥。
 
 需要 Linux、`/usr/bin/python3` 3.10+ 和支持用户凭据的 systemd 256+。推荐 Debian 13 或 Ubuntu 26.04。以运行 Agent 的日常开发用户执行。若两个客户端使用不同的 Linux 账号，各自安装并录入凭据。
 
 ### 下载安装
 
-从 [v0.2.0 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.2.0) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
+从 [v0.2.1 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.2.1) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
 
 ```bash
 (
   set -eu
   download_dir=$(mktemp -d)
   cd "$download_dir"
-  release=https://github.com/hunya-ops/credport/releases/download/v0.2.0
+  release=https://github.com/hunya-ops/credport/releases/download/v0.2.1
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/credport"
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/SHA256SUMS"
   sha256sum --check --strict SHA256SUMS
@@ -60,6 +60,21 @@ python3 build.py
 
 按 [Antigravity 全局规则规范](https://antigravity.google/docs/rules)，在默认规则目录创建 `~/.gemini/config/rules/credport.md`，以 `trigger: always_on` 启用。不会修改现有的 `AGENTS.md`、`GEMINI.md` 或 Hub 设置。文件已存在且内容不同时保留原文。其他读取该规则目录的 Antigravity 客户端也会看到此规则。命令中的 `antigravity-hub` 与 `antigravity` 等效。
 
+### 检查 Agent 的访问权限
+
+在 Agent 的执行环境里运行 `~/.local/bin/credport agent doctor --json`。遇到失败，用相同用户在可信终端运行 `~/.local/bin/credport agent doctor` 对照。自检只用随机值测试加解密，不解密已有凭据。Agent 版只给出汇总，不列出账号、域名和引用。普通 `credport doctor` 会列出各引用的本地状态。
+
+| 操作 | 需要的权限与检查项 |
+| --- | --- |
+| `providers list`、`providers describe` | 能执行程序即可。两个命令都不需要用户映射 |
+| `resolve` | 需要读取 `~/.config/credport/profiles.json`。检查 `mapping` 和 `can_resolve` |
+| 使用凭据 | 需要读取对应密文、访问 systemd 用户凭据服务。检查 `credential_files` 和 `systemd_creds` |
+| 核验远端身份或执行远端操作 | 还需要指定工具、目标网络权限与相应授权。自检不发起远端请求 |
+
+`not_found` 只表示当前进程未找到文件，沙箱可能隐藏路径。`permission_denied` 表示系统拒绝访问，`unreadable` 表示其他读取错误，`invalid` 表示映射内容无效。仅当 `mapping` 为 `ok` 时，才能根据 `resolve` 判断具体目标是否登记。映射内容为空时显示 `empty`。无法检查凭据文件时，`credential_files` 为 `null`。
+
+若仅 Agent 失败，先核对执行用户、主目录和沙箱权限。Antigravity Hub 可能看不到映射，Codex 只读沙箱可能无法访问 systemd。需要额外权限时，只申请执行该任务所需的操作。不要关闭沙箱、开放整个用户目录或重新录入凭据。自检返回 1 表示有检查未通过，仍可使用已通过的本地能力。
+
 ### 验证与移除
 
 安装后在新项目中新建会话，请 Agent 查询一个已登记的仓库，检查它是否调用本机的服务发现和匹配命令。再使用未登记的目标，确认它停止并说明缺项。`status` 只检查本机程序和用户级规则文件，项目指令、客户端设置和已有身份规则仍可能影响实际行为。
@@ -81,6 +96,8 @@ python3 build.py
 `upgrade` 在本地检查已有安装，用同目录临时文件原子替换 `~/.local/bin/credport`。预览只检查目标。重复执行相同构建不会改写文件。同版本的不同构建可显式更新。遇到降级、未知程序、符号链接或多重硬链接会停止。安装程序不会下载更新，版本标识只用于识别格式，无法认证下载来源。
 
 升级保留已有别名、映射、密文和 Agent 规则。需要补齐别名时，在预览和升级命令中都加上 `--aliases`。若目标名称已被其他工具占用，去掉该参数可保留原命令。升级后按需要执行 `credport agent status codex` 或 `credport agent status antigravity` 核对规则。
+
+从 v0.2.0 更新时，程序升级会保留原来的 v1 规则。请对已启用的客户端再次执行上方的 `agent install` 预览和安装命令，随后用 `agent status` 确认规则为 v2，并新建会话。只有与旧版完全一致的托管内容才会原位更新。遇到手动编辑的规则会停止并保留原文。
 
 ## 查询本机支持的服务
 
@@ -150,7 +167,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~
 
 ```bash
 cd "$HOME"
-archive=credport-0.2.0.tar.gz
+archive=credport-0.2.1.tar.gz
 tar -xzf "$archive"
 cd "${archive%.tar.gz}/dist"
 sha256sum -c SHA256SUMS

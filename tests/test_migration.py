@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import build
 import installer
+import agent_rules
 
 
 class Migration(unittest.TestCase):
@@ -222,6 +223,56 @@ class Migration(unittest.TestCase):
         self.cli('agent', 'uninstall', 'codex')
         self.assertEqual(rules.read_bytes(), original + b'\nOther rules')
         self.cli('agent', 'status', 'codex', status=1)
+
+    def test_v1_rule_upgrade_is_explicit_and_preserves_user_text(self):
+        self.cli('install')
+        for client, path, prefix in (
+                ('codex', self.home / '.codex/AGENTS.md', b'Existing rules\r\n\n\n'),
+                ('antigravity', self.home / '.gemini/config/rules/credport.md', agent_rules.HUB_HEADER)):
+            with self.subTest(client=client):
+                path.parent.mkdir(parents=True)
+                initial = prefix + agent_rules.RULES_V1
+                path.write_bytes(initial)
+                self.assertIn('v1', self.cli('agent', 'status', client, status=1))
+                preview = self.cli('agent', 'install', client, '--dry-run')
+                self.assertIn('agent doctor --json', preview)
+                self.assertEqual(path.read_bytes(), initial)
+                self.cli('agent', 'install', client)
+                self.assertEqual(path.read_bytes(), prefix + agent_rules.RULES)
+                self.assertIn('v2', self.cli('agent', 'status', client))
+                changed = initial.replace(b'providers list', b'edited')
+                path.write_bytes(changed)
+                for action in ('install', 'uninstall', 'status'):
+                    self.cli('agent', action, client, status=1)
+                    self.assertEqual(path.read_bytes(), changed)
+                path.write_bytes(initial)
+                self.cli('agent', 'uninstall', client)
+                if client == 'codex':
+                    self.assertEqual(path.read_bytes(), b'Existing rules\r\n')
+                else:
+                    self.assertFalse(path.exists())
+
+    def test_agent_diagnostics_work_in_clean_and_invalid_homes(self):
+        def report():
+            return json.loads(self.cli('agent', 'doctor', '--json', status=1))
+
+        self.assertEqual(report()['mapping'], 'not_found')
+        config = self.home / '.config/credport/profiles.json'
+        self.assertFalse(config.parent.exists())
+        self.assertFalse((self.home / '.codex').exists())
+        self.assertFalse((self.home / '.gemini').exists())
+        self.cli('import', self.file)
+        result = report()
+        self.assertEqual(result['credential_files'], {'not_found': 4})
+        self.assertTrue(result['can_resolve'])
+        for private in ('alice', 'example.com', 'docs', str(self.home)):
+            self.assertNotIn(private, json.dumps(result))
+        config.write_text('{"version": 1}')
+        self.assertEqual(report()['mapping'], 'empty')
+        config.write_text('{"version": 1, "unregistered": true}')
+        self.assertEqual(report()['mapping'], 'invalid')
+        config.write_text('bad-json')
+        self.assertEqual(report()['mapping'], 'invalid')
 
     def test_agent_rules_detect_overrides_conflicts_and_edits(self):
         root = self.home / 'codex-custom'
