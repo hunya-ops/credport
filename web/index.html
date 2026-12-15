@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CredPort · 凭据管理</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+<body>
+<header><div class="wrap bar">
+  <div class="brand">
+    <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+      <rect width="36" height="36" rx="10" fill="#086756"/>
+      <path d="M26 11a10 10 0 1 0 0 14" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/>
+      <circle cx="17" cy="18" r="3.6" fill="#8afecc"/><path d="M20 18h9m-3 0v4" stroke="#8afecc" stroke-width="2.5" stroke-linecap="round"/>
+    </svg>CredPort
+  </div>
+  <div class="bar small"><span class="connection" id="connection">本机连接</span><button id="exit" hidden>退出</button></div>
+</div></header>
+<main class="wrap">
+  <section id="gate">
+    <form id="login" class="panel" autocomplete="off">
+      <div class="gate-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v4"/></svg></div>
+      <h1>连接凭据库</h1>
+      <label>一次性访问码<input type="password" id="code" required autofocus autocomplete="off" placeholder="粘贴终端显示的访问码"></label>
+      <p class="error" role="alert"></p>
+      <button class="primary">连接</button>
+      <p class="muted">空闲 15 分钟后会话自动结束</p>
+    </form>
+  </section>
+  <section id="desk" hidden>
+    <div class="bar heading"><h1>凭据管理</h1><button class="primary" id="add">＋ 添加配置</button></div>
+    <div class="bar tools">
+      <nav id="tabs" aria-label="按服务筛选"></nav>
+      <div class="bar small"><input id="search" type="search" placeholder="搜索账号或域名" aria-label="搜索账号或域名"><button id="refresh">刷新</button></div>
+    </div>
+    <p id="notice" role="status"></p>
+    <div id="rows"></div>
+  </section>
+  <section id="ended" class="panel" hidden><h1>会话已结束</h1><p>请在终端重新运行 <code>credport ui</code>。</p></section>
+</main>
+<dialog id="modal" aria-labelledby="title">
+  <form id="editor" autocomplete="off">
+    <h2 id="title"></h2>
+    <div id="fields"></div>
+    <p class="error" role="alert"></p>
+    <div class="actions"><button type="button" id="cancel">取消</button><button id="submit" class="primary">保存</button></div>
+  </form>
+</dialog>
+</body>
+</html>

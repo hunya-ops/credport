@@ -1,0 +1,127 @@
+"""User-scoped, host-encrypted credentials; plaintext stays in child-process memory."""
+
+import hashlib
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+
+from profiles import BASE
+from runtime import ConfigError
+
+
+STORE = BASE / 'credentials'
+
+
+class CredentialError(ConfigError):
+    pass
+
+
+def credential_name(reference):
+    if not isinstance(reference, str) or not reference or any(c.isspace() for c in reference):
+        raise CredentialError('凭据引用无效。')
+    return hashlib.sha256(reference.encode()).hexdigest() + '.cred'
+
+
+def private_path(path, directory=False):
+    try:
+        metadata = path.lstat()
+    except OSError:
+        raise CredentialError('凭据存储缺失或不可读取。') from None
+    valid_type = stat.S_ISDIR(metadata.st_mode) if directory else stat.S_ISREG(metadata.st_mode)
+    if not valid_type or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
+        raise CredentialError('凭据存储的类型、所有者或权限不符合要求。')
+
+
+def read_secret(reference):
+    name = credential_name(reference)
+    private_path(STORE, directory=True)
+    path = STORE / name
+    private_path(path)
+    try:
+        result = subprocess.run(
+            ['/usr/bin/systemd-creds', '--user', '--name=' + name, '--newline=no', 'decrypt', str(path), '-'],
+            capture_output=True, check=False, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise CredentialError('无法调用 systemd 凭据解密。') from None
+    if result.returncode or not result.stdout:
+        raise CredentialError('无法解密指定凭据；请核对主机密钥和凭据文件。')
+    return result.stdout
+
+
+def read_token(reference):
+    return validate_token(read_secret(reference))
+
+
+def validate_token(secret):
+    try:
+        token = secret.decode("ascii").rstrip('\r\n')
+    except UnicodeError:
+        raise CredentialError('Token 编码无效。') from None
+    if not token or not token.isprintable() or any(c.isspace() for c in token):
+        raise CredentialError('Token 为空或含空白字符。')
+    return token
+
+
+def encrypt(reference, secret):
+    if not isinstance(secret, bytes) or not secret:
+        raise CredentialError('导入凭据不能为空。')
+    name = credential_name(reference)
+    encrypted = subprocess.run(
+        ['/usr/bin/systemd-creds', '--user', '--with-key=host', '--name=' + name, 'encrypt', '-', '-'],
+        input=secret, capture_output=True, check=False, timeout=20,
+    )
+    if encrypted.returncode or not encrypted.stdout:
+        raise CredentialError('systemd 凭据加密失败。')
+    checked = subprocess.run(
+        ['/usr/bin/systemd-creds', '--user', '--name=' + name, '--newline=no', 'decrypt', '-', '-'],
+        input=encrypted.stdout, capture_output=True, check=False, timeout=15,
+    )
+    if checked.returncode or checked.stdout != secret:
+        raise CredentialError('凭据加密后核验失败。')
+    return encrypted.stdout
+
+
+def store_secret(reference, secret, replace=False):
+    """Verify in memory, then atomically write ciphertext only."""
+    STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_path(STORE, directory=True)
+    name = credential_name(reference)
+    ciphertext = encrypt(reference, secret)
+    fd, temporary = tempfile.mkstemp(prefix='.import-', dir=STORE)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(ciphertext)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if replace:
+            os.replace(temporary, STORE / name)
+        else:
+            try:
+                os.link(temporary, STORE / name)
+            except FileExistsError:
+                raise CredentialError('凭据已存在，轮换时请显式指定 --replace。') from None
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def put(ref, raw, replace=False):
+    from agent import identity
+    from profiles import current, references
+
+    private_path(BASE, directory=True)
+    if ref not in references(current()):
+        raise CredentialError('该引用未登记。')
+    if not 0 < len(raw) <= 65536:
+        raise ConfigError('凭据必须为 1 到 65536 字节。')
+    if ref.startswith('ssh/'):
+        if not raw.endswith(b'\n'):
+            raw += b'\n'
+        with identity(raw):
+            pass
+    else:
+        raw = validate_token(raw).encode()
+    store_secret(ref, raw, replace)
