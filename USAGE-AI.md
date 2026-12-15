@@ -7,17 +7,18 @@
 用户要求安装并长期使用 CredPort 时，按以下顺序操作。
 
 1. 确认当前客户端、日常系统用户及主目录。用 `/usr/bin/python3 --version` 和 `systemd-creds --version` 检查环境，需要 Linux、Python 3.10+ 及 systemd 256+。GitHub 还需要 Git、gh 和 OpenSSH 客户端。缺少依赖时按目标系统的安装权限处理。
-2. 按 [v0.3.1 下载安装说明](https://github.com/hunya-ops/credport/blob/v0.3.1/README.md#下载安装) 在临时目录下载并校验，或从可信源码执行 `python3 build.py` 和 `./dist/credport install`。保留已有的同名程序，不自动覆盖或更改登录脚本。下文的 `credport` 均使用 `~/.local/bin/credport`，无需依赖 PATH。
+2. 按 [v0.4.0 下载安装说明](https://github.com/hunya-ops/credport/blob/v0.4.0/README.md#下载安装) 在临时目录下载并校验，或从可信源码执行 `python3 build.py` 和 `./dist/credport install`。保留已有的同名程序，不自动覆盖或更改登录脚本。下文的 `credport` 均使用 `~/.local/bin/credport`，无需依赖 PATH。
 3. 执行 `credport --version`、`credport providers list --json` 和 `credport doctor`。初次安装缺少映射时 `doctor` 返回 1，仍可继续安装规则。单独报告加解密自检失败或工具缺失。
-4. Codex 选 `codex`，Antigravity Hub 选 `antigravity`。将下列命令中的 `CLIENT` 换为对应名称，依次执行 `credport agent install CLIENT --dry-run`、`credport agent install CLIENT` 和 `credport agent status CLIENT`。仅要求安装程序时跳过此步。若规则有冲突，保留原文并报告文件路径。
-5. 请用户在自己的终端开启 [SSH 隧道和管理页](https://github.com/hunya-ops/credport/blob/v0.3.1/README.md#从-mac-管理-linux-服务器)，自行录入凭据。不要代收访问码、Token 或私钥，不要导入示例数据。随后复查 `doctor`。分别报告已安装的程序、规则、缺失项及实际核验过的远端身份。
-6. 请用户新开会话并给出已登记的目标，例如“只查本机配置，告诉我这个仓库会用哪个 GitHub 账号”。核对实际工具调用是否先发现服务并匹配目标。再用未登记目标确认会停止。规则文件完整只代表安装成功。
+4. Codex 选 `codex`，Antigravity Hub 选 `antigravity`。用户要求接入规则和本地 MCP 时，在可信终端依次运行 `credport agent setup CLIENT --dry-run`、`credport agent setup CLIENT`、`credport agent setup CLIENT --check`，将 CLIENT 换为所选客户端。也可从校验过的下载文件直接运行 setup 完成首次安装。仅要求规则时用 `agent install CLIENT` 和 `agent status CLIENT`，仅要求安装程序时跳过此步。
+5. 遇到已有同名服务、被编辑的规则或权限冲突时，保留原文并报告路径，不展示其他服务的配置。Hub 的 setup 使用独立程序副本，不要再合并手动配置片段。若检测到只读目录，提示在可信终端执行对应命令。
+6. 请用户在自己的终端开启 [SSH 隧道和管理页](https://github.com/hunya-ops/credport/blob/v0.4.0/README.md#从-mac-管理-linux-服务器)，自行录入凭据并在可信终端为所需目标执行 `credport mcp grant`。不要代收访问码、Token 或私钥，不要导入示例数据。用 `agent doctor` 复查。分别报告程序与规则、MCP 握手、缺失项及实际核验过的远端身份。
+7. 请用户新开会话并给出已授权的目标，例如“只查本机配置，告诉我这个仓库会用哪个 GitHub 账号”。核对实际工具调用记录。再用未授权目标确认会停止。`--check` 通过只说明本机文件和工具发现正常，客户端审批和目标授权需要单独验证。
 
 ## 更新已有安装
 
 用户要求升级时，在可信新版目录用 `./dist/credport upgrade --dry-run` 检查当前版本和目标，确认后执行 `./dist/credport upgrade`。不直接删除原程序或重录凭据。再用 `~/.local/bin/credport --version` 和 `~/.local/bin/credport providers list --json` 验证实际安装结果。
 
-升级程序会保留原有规则。若已启用的客户端报告规则 v1 或 v2，按首次接入第 4 步预览并更新到 v3，保留用户修改的规则并报告冲突。新建会话后再验证行为。
+升级程序会保留原有规则。对已使用一键接入的客户端，再执行第 4 步的 setup，更新规则和 Hub 程序副本，重新加载已运行的服务。仅安装规则的客户端可用 `agent install CLIENT` 将原版 v1 或 v2 规则更新到 v3。保留用户修改的规则并报告冲突。新建会话后再验证行为。
 
 ## 已接入 MCP 时
 

@@ -1,10 +1,10 @@
 """Line-delimited MCP stdio endpoint. stdout belongs exclusively to JSON-RPC."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 
 import mcp_access
+import mcp_client
 from profiles import MappingAccessError
 from runtime import ConfigError, VERSION, unique_object
 
@@ -40,15 +40,11 @@ def run(args):
     if args.mode == 'serve':
         serve(sys.stdin.buffer, sys.stdout, args.enable_verify)
     elif args.mode == 'config':
-        command = str(Path.home() / '.local/bin/credport')
-        argv = ['mcp', 'serve'] + (['--enable-verify'] if args.enable_verify else [])
+        server = mcp_client.local_server(args.enable_verify)
         if args.client == 'codex':
-            print('[mcp_servers.credport]')
-            print('command =', json.dumps(command, ensure_ascii=False))
-            print('args =', json.dumps(argv))
+            print(mcp_client.codex_block(server), end='')
         else:
-            print(json.dumps({'mcpServers': {'credport': dict(command=command, args=argv)}},
-                             ensure_ascii=False, indent=2))
+            print(json.dumps({'mcpServers': {'credport': server}}, ensure_ascii=False, indent=2))
             if sys.stdout.isatty() and sys.stderr.isatty():
                 print(HUB_HINT, file=sys.stderr)
     else:

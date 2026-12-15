@@ -46,13 +46,13 @@ def existing(target):
     return target.read_bytes()
 
 
-def publish(target, data, previous):
+def publish(target, data, previous, *, mode=0o755):
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
         temporary = Path(out.name)
         try:
             out.write(data)
             out.flush()
-            os.fchmod(out.fileno(), 0o755)
+            os.fchmod(out.fileno(), mode)
             os.fsync(out.fileno())
             if previous is None:
                 os.link(temporary, target)

@@ -3,10 +3,9 @@ import errno
 import fcntl
 import os
 from pathlib import Path
-import stat
 import sys
-import tempfile
 
+import installer
 from runtime import ConfigError
 
 
@@ -46,13 +45,9 @@ CLIENTS = ('codex', 'antigravity', 'antigravity-hub')
 
 
 def read(path):
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
+    data = installer.existing(path)
+    if data is None:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
-        raise ConfigError(f'请核对 {path} 的所有者和文件类型。仅支持当前用户的独立普通文件。')
-    data = path.read_bytes()
     try:
         data.decode('utf-8')
     except UnicodeError:
@@ -60,23 +55,10 @@ def read(path):
     return data
 
 
-def replace(path, before, after):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
-        tmp = Path(output.name)
-        try:
-            output.write(after)
-            output.flush()
-            if read(path) != before:
-                raise ConfigError('指令文件已变更，请重新检查。')
-            if before is not None:
-                os.fchmod(output.fileno(), path.lstat().st_mode & 0o777)
-            os.fsync(output.fileno())
-            if before is None:
-                os.link(tmp, path)
-            else:
-                tmp.replace(path)
-        finally:
-            tmp.unlink(missing_ok=True)
+def installed_rules(before, found, content):
+    if found is not None:
+        return before.replace(found, content, 1)
+    return (before + b'\n\n' if before else b'') + content
 
 
 def codex_file(root, action):
@@ -141,10 +123,7 @@ def configure(root, args):
         if found == content:
             print('规则 v3 已安装，无需修改。')
             return 0
-        if outdated:
-            after = before.replace(found, content, 1)
-        else:
-            after = (before + b'\n\n' if before else b'') + content
+        after = installed_rules(before, found, content)
         if dry_run:
             print(f'将原位更新规则 {version} → v3，保留其他内容。' if outdated else '将新增以下规则，原有内容保留。')
             print(content.decode(), end='')
@@ -163,7 +142,8 @@ def configure(root, args):
             print('已移除 CredPort 规则。')
             return 0
         after = before.replace(b'\n\n' + found if b'\n\n' + found in before else found, b'', 1)
-    replace(path, before, after)
+    mode = path.lstat().st_mode & 0o777 if before is not None else 0o600
+    installer.publish(path, after, before, mode=mode)
     print(f'已安装规则 v3，请新建 {client} 会话。' if action == 'install' else '已移除 CredPort 规则。')
     return 0
 
@@ -195,16 +175,22 @@ def rule_directory(client):
 
 def run(args):
     try:
+        if args.mode == 'setup':
+            import agent_setup
+            return agent_setup.run(args)
         return run_in_directory(rule_directory(args.client), args)
     except PermissionError as error:
-        path = error.filename or '用户规则目录'
+        path = error.filename or '用户配置目录'
         raise ConfigError(f'没有访问 {path} 的权限，请核对文件所有者和目录权限。') from None
     except OSError as error:
         if error.errno != errno.EROFS:
             raise
-        path = error.filename or '用户规则目录'
+        path = error.filename or '用户配置目录'
+        flag = ' --dry-run' if args.dry_run else ''
+        if getattr(args, 'check', False):
+            flag = ' --check'
         raise ConfigError(f'{path} 所在文件系统只读，可能受到沙箱限制。'
-                          f'请用同一用户在可信终端执行 credport agent {args.mode} {args.client}。') from None
+                          f'请用同一用户在可信终端执行 credport agent {args.mode} {args.client}{flag}。') from None
 
 
 def run_in_directory(root, args):

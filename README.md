@@ -6,20 +6,20 @@ CredPort 在本机加密保存凭据。GitHub 按仓库 URL 选择账号、提�
 
 可以把这句话交给新服务器上的 Codex 或 Antigravity Hub。
 
-> 请按 https://github.com/hunya-ops/credport/blob/v0.3.1/USAGE-AI.md 安装 CredPort，给当前客户端启用用户级规则。以后使用凭据先通过 CredPort 匹配目标。缺少凭据时告诉我如何安全录入，别在聊天里索要密钥。
+> 请按 https://github.com/hunya-ops/credport/blob/v0.4.0/USAGE-AI.md 安装 CredPort，用 agent setup 为当前客户端接入规则和本地 MCP，再核对结果。以后先用 CredPort 匹配目标。告诉我在哪里录入凭据和授权，别在聊天里索要密钥。
 
 需要 Linux、`/usr/bin/python3` 3.10+ 和支持用户凭据的 systemd 256+。推荐 Debian 13 或 Ubuntu 26.04。以运行 Agent 的日常开发用户执行。若两个客户端使用不同的 Linux 账号，各自安装并录入凭据。
 
 ### 下载安装
 
-从 [v0.3.1 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.3.1) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
+从 [v0.4.0 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.4.0) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
 
 ```bash
 (
   set -eu
   download_dir=$(mktemp -d)
   cd "$download_dir"
-  release=https://github.com/hunya-ops/credport/releases/download/v0.3.1
+  release=https://github.com/hunya-ops/credport/releases/download/v0.4.0
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/credport"
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/SHA256SUMS"
   sha256sum --check --strict SHA256SUMS
@@ -40,7 +40,22 @@ python3 build.py
 
 安装后运行 `~/.local/bin/credport --version`、`~/.local/bin/credport providers list --json` 和 `~/.local/bin/credport doctor`。首次运行 `doctor` 可能提示映射或凭据缺失。由用户在[管理页面](#从-mac-管理-linux-服务器)录入，随后重新检查。Agent 无需接收 Token、SSH 私钥或一次性访问码。普通 `install` 只安装程序，已有同名不同内容的程序不会被覆盖。
 
-### Codex
+### 一键接入规则和 MCP
+
+在可信终端按客户端选择一条命令。若刚下载并校验了单文件程序，也可直接用 `./credport agent setup 客户端` 完成首次安装，省去单独的 `install`。
+
+| 客户端 | 命令 | 配置 |
+| --- | --- | --- |
+| Codex | `~/.local/bin/credport agent setup codex` | 在 `$CODEX_HOME/config.toml` 追加 `mcp_servers.credport`，保留原文和注释。默认目录为 `~/.codex` |
+| Antigravity Hub | `~/.local/bin/credport agent setup antigravity` | 合并 `~/.gemini/config/mcp_config.json` 的 `mcpServers.credport`，保留其他服务和字段。JSON 排版可能变化 |
+
+- 加 `--dry-run` 预览文件和冲突。执行时安装 v3 规则，启动本机 MCP 检查握手及工具列表，再写入客户端配置。重复执行会跳过相同内容。写入或握手失败时尝试恢复本次改动，同时保留并发编辑。
+- 加 `--check` 只核对程序、规则、配置与本机 MCP 握手。映射可见性、加解密能力和可见的目标授权数单独显示。即使检查通过，仍需用户[授权具体目标并在新会话验收](#用-mcp-查询已授权目标)。命令不会批准客户端权限、授权目标、启用远端核验或改动别名。
+- 已有程序版本不符时先[升级](#升级已安装的程序)。同名服务配置不同（包括测试用 `env.HOME`）、规则被编辑、配置格式异常时停止。请核对后保留手动接入，或仅移除确认不用的同名配置再执行。文件和安装目录应由当前用户持有且其他用户不可写。合并已有 Codex TOML 需要 Python 3.11+ 的 `tomllib`，3.10 可创建新配置或手动合并。
+
+Hub 2.40.1 的默认终端沙箱允许写入 `~/.local/bin`。因此 `setup` 将经过核对的程序另存到 `~/.gemini/config/credport-mcp.pyz`，由宿主 `/usr/bin/python3 -I` 启动。此目录在实测的 Hub 终端中受保护。替换日常命令不会直接替换这份副本。请从可信来源运行安装包，避免为其他进程开放该配置目录。
+
+### 仅安装 Codex 规则
 
 ```bash
 ~/.local/bin/credport agent install codex --dry-run
@@ -50,7 +65,7 @@ python3 build.py
 
 按 [Codex 指令加载顺序](https://learn.chatgpt.com/docs/agent-configuration/agents-md)，规则写入 `$CODEX_HOME`（默认 `~/.codex`）下非空的 `AGENTS.override.md`，否则写入 `AGENTS.md`。预览会显示选择的文件。若临时覆盖文件稍后移走，请再次检查状态。规则段被编辑或被其他文件覆盖时，工具会报告冲突。
 
-### Antigravity Hub
+### 仅安装 Antigravity Hub 规则
 
 ```bash
 ~/.local/bin/credport agent install antigravity --dry-run
@@ -76,7 +91,7 @@ MCP 是可选的接入方式。客户端使用标准输入输出启动本机安�
 
 同一系统用户的所有 CredPort MCP 实例共用 `~/.config/credport/mcp.json`。每个请求都重新检查授权和身份绑定。目标对应的账号、提交信息、Zone 或项目改变后，查询会停止。核对后可用 `mcp grant ... --replace` 更新授权。授权不会随映射导出。此限制仅适用于 MCP 接口，同一系统用户直接执行 CLI 时仍拥有该用户的权限。
 
-**2. 配置客户端。** 以下命令只输出配置片段。使用本机可执行文件的绝对路径，无需向客户端传入 Token。把配置合并到现有文件时保留其他服务，同名项冲突时先核对。
+**2. 检查客户端配置。** 已运行 `agent setup` 可直接开始新会话。手动接入时，以下命令只输出配置片段，直接使用 `~/.local/bin/credport` 的绝对路径。请先确认该程序及其目录可信。Hub 优先使用上方的 `setup` 隔离副本。保留其他服务，同名项冲突时先核对。
 
 | 客户端 | 生成配置 | 接入位置 |
 | --- | --- | --- |
@@ -102,7 +117,7 @@ Codex 也可在没有同名配置时使用 `codex mcp add credport -- "$HOME/.lo
 
 两项授权都满足后，`verify_target` 使用本机凭据执行固定 HTTPS GET。GitHub.com 核对 API 用户和仓库，Cloudflare 核对账户与 Zone，GitLab.com 核对用户和项目。调用结果不含密钥、凭据引用或远端响应原文。`verified: true` 仅代表本次读取及匹配成功，不代表有写权限或通过了 SSH 核验。
 
-**4. 撤销。** `~/.local/bin/credport mcp revoke cloudflare app.example.com` 从下次调用起生效。要保留本地查询同时收回远端核验，用原来的 `grant` 命令加 `--replace` 并省略 `--verify`。停用整个接入时，仅移除客户端的 `credport` MCP 配置并重启客户端。规则、映射和密文分别管理。
+**4. 撤销。** `~/.local/bin/credport mcp revoke cloudflare app.example.com` 从下次调用起生效。要保留本地查询同时收回远端核验，用原来的 `grant` 命令加 `--replace` 并省略 `--verify`。停用 MCP 时，仅移除客户端的 `credport` 配置并重启客户端。若使用 Hub，撤销对应的工具审批，确认没有其他引用后可移除 `~/.gemini/config/credport-mcp.pyz`。规则、映射和密文分别管理。
 
 ### 检查 Agent 的访问权限
 
@@ -140,6 +155,8 @@ python3 build.py
 `upgrade` 在本地检查已有安装，用同目录临时文件原子替换 `~/.local/bin/credport`。预览只检查目标。重复执行相同构建不会改写文件。同版本的不同构建可显式更新。遇到降级、未知程序、符号链接或多重硬链接会停止。安装程序不会下载更新，版本标识只用于识别格式，无法认证下载来源。
 
 升级保留已有别名、映射、密文和 Agent 规则。需要补齐别名时，在预览和升级命令中都加上 `--aliases`。若目标名称已被其他工具占用，去掉该参数可保留原命令。升级后按需要执行 `credport agent status codex` 或 `credport agent status antigravity` 核对规则。
+
+使用一键接入的客户端，升级后再次执行对应的 `agent setup`，同步规则和 Hub 独立副本，再重新加载运行中的服务。启用了 `--enable-verify` 或自定义参数的服务由用户手动维护，`setup` 不会改写这些配置。
 
 从 v0.2.x 更新时，程序升级会保留原来的 v1 或 v2 规则。请对已启用的客户端再次执行上方的 `agent install` 预览和安装命令，随后用 `agent status` 确认规则为 v3，并新建会话。只有与旧版完全一致的托管内容才会原位更新。遇到手动编辑的规则会停止并保留原文。升级不自动配置 MCP 或增加授权。
 
@@ -211,7 +228,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~
 
 ```bash
 cd "$HOME"
-archive=credport-0.3.1.tar.gz
+archive=credport-0.4.0.tar.gz
 tar -xzf "$archive"
 cd "${archive%.tar.gz}/dist"
 sha256sum -c SHA256SUMS
@@ -300,4 +317,4 @@ python3 -I -m unittest discover -s tests -v
 python3 -I tests/system_smoke.py
 ```
 
-可选执行 `python3 -I tests/agent_smoke.py`。此检查需要支持 `debug prompt-input` 的 Codex CLI，使用临时用户目录，在两个项目中验证新会话输入随规则安装和移除而变化，不调用模型。
+可选执行 `python3 -I tests/agent_smoke.py`。此检查需要支持 `debug prompt-input` 和 `mcp get` 的 Codex CLI，使用临时用户目录，跨项目验证规则加载、移除和一键接入后的 MCP 发现，不调用模型。

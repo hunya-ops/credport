@@ -1,0 +1,88 @@
+"""Strict client configuration and a local discovery probe. Never execute a command from a config file."""
+import json
+from pathlib import Path
+import subprocess
+
+try:
+    import tomllib
+except ImportError:  # Python 3.10
+    tomllib = None
+
+from runtime import ConfigError, VERSION, unique_object
+
+
+def local_server(verify=False):
+    args = ['mcp', 'serve']
+    if verify:
+        args.append('--enable-verify')
+    return dict(command=str(Path.home() / '.local/bin/credport'), args=args)
+
+
+def hub_server(archive):
+    # Hub can write ~/.local/bin in its terminal sandbox. Keep the host copy with the protected config.
+    return dict(command='/usr/bin/python3', args=['-I', str(archive), 'mcp', 'serve'])
+
+
+def codex_block(server):
+    command = json.dumps(server['command'], ensure_ascii=False)
+    args = json.dumps(server['args'], ensure_ascii=False)
+    return f'[mcp_servers.credport]\ncommand = {command}\nargs = {args}\n'
+
+
+def merge(path, before, server, *, codex):
+    # Do not include parser diagnostics: they can contain unrelated client secrets.
+    key = 'mcp_servers' if codex else 'mcpServers'
+    try:
+        text = (before or b'').decode('utf-8')
+        if codex:
+            block = codex_block(server)
+            if tomllib is None:
+                if text.lstrip() == block:
+                    return before
+                if text.strip():
+                    raise ConfigError('合并现有 config.toml 需要 Python 3.11+。可用 mcp config codex 手动合并。')
+                return block.encode()
+            config = tomllib.loads(text)
+        else:
+            config = json.loads(text, object_pairs_hook=unique_object) if before is not None else {}
+        if not isinstance(config, dict) or not isinstance(config.setdefault(key, {}), dict):
+            raise ValueError
+        servers = config[key]
+        if 'credport' in servers:
+            if servers['credport'] == server:
+                return before
+            raise ConfigError(f'{path} 的 {key}.credport 与预期配置不同。请核对同名服务，已保留原配置。')
+        servers['credport'] = server
+        if codex:
+            result = (text + '\n\n' if text else '') + block
+            # Inline TOML tables may be sealed. Never replace the user's table or drop comments.
+            if tomllib.loads(result)[key]['credport'] != server:
+                raise ValueError
+            return result.encode()
+        return (json.dumps(config, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode()
+    except ConfigError:
+        raise
+    except (ValueError, RecursionError, KeyError, TypeError):
+        raise ConfigError(f'{path} 无法安全解析或合并 {key}，保留原文件。') from None
+
+
+def probe(server):
+    """Initialize the known program and list tools only. No target, policy or client RPC is required."""
+    messages = [
+        dict(id=1, method='initialize', params=dict(protocolVersion='2025-06-18', capabilities={},
+                                                   clientInfo=dict(name='credport-setup', version=VERSION))),
+        dict(method='notifications/initialized'),
+        dict(id=2, method='tools/list', params={}),
+    ]
+    data = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + '\n' for msg in messages)
+    env = {'HOME': str(Path.home()), 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+    try:
+        proc = subprocess.run([server['command'], *server['args']], input=data.encode(), capture_output=True,
+                              timeout=10, env=env, cwd='/', check=True)
+        init, listing = map(json.loads, proc.stdout.splitlines())
+        if (init['id'] == 1 and init['result']['serverInfo'] == dict(name='credport', version=VERSION)
+                and listing['id'] == 2 and [t['name'] for t in listing['result']['tools']] == ['resolve_target']):
+            return
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        pass
+    raise ConfigError('本机 MCP 握手或工具发现失败，请核对程序版本与执行权限。')

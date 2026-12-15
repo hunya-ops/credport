@@ -57,8 +57,14 @@ def main():
         actions.add_parser(key, help=f'{provider.title} 操作{alias}')
     commands.add_discovery(actions)
     mcp_server.add_cli(actions)
-    agent = actions.add_parser('agent', help='管理 Agent 用户级规则和检查当前运行环境')
+    agent = actions.add_parser('agent', help='接入 Agent、管理用户级规则和检查当前运行环境')
     modes = agent.add_subparsers(dest='mode', required=True)
+    connect = modes.add_parser('setup', help='安装程序、用户规则与本地 MCP，验证工具发现',
+                               description='请在可信终端运行。保留其他服务，不增加目标授权或客户端权限。')
+    connect.add_argument('client', choices=agent_rules.CLIENTS)
+    options = connect.add_mutually_exclusive_group()
+    options.add_argument('--dry-run', action='store_true', help='预览将变更的文件，不写入')
+    options.add_argument('--check', action='store_true', help='只检查已安装的文件和 MCP 握手，不写入')
     check = modes.add_parser('doctor', help='检查当前进程的映射读取、凭据文件权限和加解密能力')
     check.add_argument('--json', action='store_true', help='只输出汇总状态，不列出账号和凭据引用')
     for mode, label in [('install', '安装规则'), ('status', '检查规则'), ('uninstall', '移除规则')]:

@@ -33,7 +33,9 @@ def main():
         run('doctor', status=1)
         for client in ('codex', 'antigravity'):
             run('agent', 'install', client, '--dry-run')
-            run('agent', 'install', client)
+            run('agent', 'setup', client, '--dry-run')
+            run('agent', 'setup', client)
+            run('agent', 'setup', client, '--check', cwd=project)
             run('agent', 'status', client, cwd=project)
         listing = json.loads(run('providers', 'list', '--json', cwd=project))
         for entry in listing['providers']:
@@ -81,7 +83,27 @@ def main():
         import hashlib
         digest = hashlib.sha256(value).hexdigest()
         # Exercise the installed stdio server and real vault, substituting only the HTTPS endpoint.
-        run('mcp', 'grant', 'cloudflare', 'app.example.com', '--verify')
+        run('mcp', 'grant', 'cloudflare', 'app.example.com')
+        # Use the actual protected copy registered by setup. The fixture cannot request remote verification.
+        config = Path(root) / '.gemini/config/mcp_config.json'
+        server = json.loads(config.read_text())['mcpServers']['credport']
+        requests = [
+            dict(id=1, method='initialize', params=dict(protocolVersion='2025-06-18')),
+            dict(method='notifications/initialized'),
+            *[dict(id=i, method='tools/call', params=dict(name='resolve_target',
+                   arguments=dict(service='cloudflare', target=domain)))
+              for i, domain in enumerate(['app.example.com', 'denied.example.com'], 2)],
+        ]
+        payload = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + '\n' for msg in requests)
+        call = subprocess.run([server['command'], *server['args']], input=payload.encode(), cwd=project, env=env,
+                              capture_output=True, check=True, timeout=15)
+        _, allowed, denied = map(json.loads, call.stdout.splitlines())
+        zone = json.loads(allowed['result']['content'][0]['text'])
+        if (zone['verified'] or zone['root_domain'] != 'example.com' or not denied['result']['isError']
+                or value in call.stdout or call.stderr):
+            sys.exit('Unexpected setup MCP results')
+        print('PASS  Hub setup copy, authorized local resolution and rejection of an ungranted target')
+        run('mcp', 'grant', 'cloudflare', 'app.example.com', '--verify', '--replace')
         verify = """
 import hashlib, json, sys
 sys.path.insert(0, sys.argv[1])
