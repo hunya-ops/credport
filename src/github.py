@@ -1,5 +1,4 @@
 """Select a registered GitHub identity for one explicit repository."""
-import argparse
 import json
 from pathlib import Path
 import re
@@ -278,22 +277,7 @@ def run_git(profile, command):
     return code
 
 
-def main(argv, prog):
-    parser = argparse.ArgumentParser(prog=prog, description='按仓库 URL 选择 GitHub 账号、gh 凭据及 SSH/提交身份。')
-    actions = parser.add_subparsers(dest='action', required=True)
-    for action in ('resolve', 'check', 'run', 'api', 'git'):
-        sub = actions.add_parser(action)
-        sub.add_argument('--repo', required=True, help='目标仓库完整 HTTPS 或 SSH URL')
-        sub.add_argument('--user', help='显式选择已登记账号，组织仓库等情况使用')
-        if action == 'check':
-            sub.add_argument('--account-only', action='store_true', help='仅核验账号，不查询仓库是否存在')
-        elif action in ('run', 'git'):
-            sub.add_argument('command', nargs=argparse.REMAINDER)
-        elif action == 'api':
-            sub.add_argument('method', choices=('GET', 'POST', 'PUT', 'PATCH', 'DELETE'))
-            sub.add_argument('path', help='支持 {owner}、{repo} 占位符')
-            sub.add_argument('--data-file')
-    args = parser.parse_args(argv)
+def execute(args):
     try:
         profile = resolve(args.repo, args.user)
         if args.action == 'resolve':
@@ -314,7 +298,9 @@ def main(argv, prog):
             return run_gh(profile, args.command)
         if args.action == 'api':
             return run_api(profile, args.method, args.path, args.data_file)
-        return run_git(profile, args.command)
+        if args.action == 'git':
+            return run_git(profile, args.command)
+        raise ConfigError('未知操作。请运行 credport providers describe github。')
     except ConfigError as error:
         print(f'错误：{error}', file=sys.stderr)
         return 1

@@ -1,0 +1,69 @@
+name: CredPort CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Build and test
+        run: |
+          python3 -I build.py
+          node --check web/app.js
+          python3 -I -m unittest discover -s tests -v
+      - name: Rebuild from the source archive
+        run: |
+          cd dist
+          sha256sum --check SHA256SUMS
+          sha256sum --check credport-*.tar.gz.sha256
+          tar -xzf credport-*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/credport-*/
+          python3 -I build.py
+          cmp dist/credport "$GITHUB_WORKSPACE/dist/credport"
+          cmp dist/credport-*.tar.gz "$GITHUB_WORKSPACE"/dist/credport-*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: credport-linux
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: credport-linux
+      - name: Verify standalone program and archive
+        run: |
+          sha256sum --check SHA256SUMS
+          sha256sum --check credport-*.tar.gz.sha256
+          tar -xzf credport-*.tar.gz
+          cmp credport credport-*/dist/credport
+      - name: Test installation and encrypted storage on a fresh host
+        run: |
+          sudo systemd-creds setup
+          sudo systemctl start systemd-creds.socket
+          cd credport-*/
+          /usr/bin/python3 -I tests/system_smoke.py
+      - name: Check Codex prompt input offline
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund --ignore-scripts @openai/codex@0.169.1
+          cd credport-*/
+          PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH" /usr/bin/python3 -I tests/agent_smoke.py

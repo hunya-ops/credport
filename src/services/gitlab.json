@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "gitlab",
+  "title": "GitLab.com",
+  "selector": "profile",
+  "fields": [
+    {"id": "user_id", "type": "positive_integer", "title": "用户 ID", "example": 42},
+    {"id": "project_id", "type": "positive_integer", "title": "项目 ID", "example": 88}
+  ],
+  "credentials": [{"id": "token", "kind": "token", "title": "个人访问令牌"}],
+  "origin": "https://gitlab.com",
+  "auth": {"type": "header", "name": "PRIVATE-TOKEN", "slot": "token"},
+  "identity": {"method": "GET", "path": "/api/v4/user", "match_id": "user_id"},
+  "operations": {
+    "project": {
+      "method": "GET",
+      "path": "/api/v4/projects/{project_id}",
+      "match_id": "project_id",
+      "output": ["id", "path_with_namespace"]
+    }
+  }
+}

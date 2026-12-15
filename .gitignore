@@ -3,5 +3,6 @@ __pycache__/
 dist/
 *.cred
 *.json
+!src/services/*.json
 .env*
 *.pem

@@ -7,21 +7,12 @@ from pathlib import Path
 import re
 import tempfile
 
-from runtime import ConfigError
-from providers import records
+from runtime import ConfigError, unique_object
+import providers
 
 
 BASE = Path.home() / '.config/credport'
 CONFIG = BASE / 'profiles.json'
-
-
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ConfigError('配置包含重复字段。')
-        result[key] = value
-    return result
 
 
 def parse_accounts(data):
@@ -116,23 +107,26 @@ def read_json(path):
 
 def validate(doc):
     if (not isinstance(doc, dict) or type(doc.get('version')) is not int or doc['version'] != 1
-            or set(doc) - {'version', 'github', 'cloudflare'}):
-        raise ConfigError('映射须包含 version 1，服务字段仅支持 github 和 cloudflare。')
-    if 'github' in doc:
-        parse_accounts(doc['github'])
-    if 'cloudflare' in doc:
-        parse_domains(doc['cloudflare'])
+            or set(doc) - {'version'} - providers.REGISTRY.keys()):
+        raise ConfigError('映射须包含 version 1，且只能使用已注册服务。请运行 credport providers list。')
+    for service, provider in providers.REGISTRY.items():
+        if service in doc:
+            provider.validate(doc[service])
+    references(doc)
     return doc
 
 
 def legacy():
     root = Path.home() / '.config'
     doc = {'version': 1}
-    for key, path in [('github', root / 'github/accounts.json'), ('cloudflare', root / 'cloudflare/domains.json')]:
+    for key, provider in providers.REGISTRY.items():
+        if not provider.legacy:
+            continue
+        path = root / provider.legacy
         if path.exists() or path.is_symlink():
             doc[key] = read_json(path)
     if len(doc) == 1:
-        raise ConfigError('没有找到旧版 accounts.json 或 domains.json。')
+        raise ConfigError('没有找到可导入的旧版映射。')
     return validate(doc)
 
 
@@ -141,8 +135,20 @@ def current():
 
 
 def references(doc):
-    for item in records(doc):
-        yield from item['refs'].values()
+    refs = {}
+    for item in providers.records(doc):
+        for kind, ref in item['refs'].items():
+            if ref in refs:
+                raise ConfigError('凭据引用重复，请核对服务配置。')
+            refs[ref] = kind
+    return refs
+
+
+def credential_kind(doc, ref):
+    kind = references(doc).get(ref)
+    if not kind:
+        raise ConfigError('该引用未登记，请先检查映射。')
+    return kind
 
 
 @contextmanager
@@ -159,10 +165,9 @@ def locked():
 
 
 def summary(doc):
-    users = sum(len(entries) for entries in doc.get('github', {}).values())
-    tokens = doc.get('cloudflare', {})
-    zones = sum(len(group['zones']) for group in tokens.values())
-    return f'GitHub 账号 {users}，Cloudflare 凭据分组 {len(tokens)}，域名 {zones}，凭据引用 {users * 2 + len(tokens)}。'
+    counts = [provider.summary(doc.get(key, {})) for key, provider in providers.REGISTRY.items()]
+    counts.append(f'凭据引用 {len(references(doc))}')
+    return '，'.join(counts) + '。'
 
 
 def write(doc, path, replace=False):

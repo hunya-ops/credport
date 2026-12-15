@@ -1,5 +1,4 @@
-"""Single-file entry point for GitHub and Cloudflare operations."""
-import argparse
+"""Single-file entry point for CredPort."""
 import getpass
 import json
 import os
@@ -8,51 +7,14 @@ import resource
 import shutil
 import subprocess
 import sys
-import tempfile
 import warnings
 
-import console
-import cloudflare
-import github
+import agent_rules
+import commands
 import profiles
-from runtime import ConfigError
+from providers import ALIASES, REGISTRY
+from runtime import ConfigError, VERSION
 import vault
-
-
-EXAMPLE = {
-    'version': 1,
-    'github': {'github.com': {'alice': {
-        'ssh_host': 'github-alice', 'name': 'Alice Example', 'email': 'alice@example.com',
-    }}},
-    'cloudflare': {'cloudflare/account/' + 'a' * 32 + '/dev': {
-        'account_id': 'a' * 32, 'zones': {'example.com': 'b' * 32},
-    }},
-}
-ALIASES = {'gh-repo': github, 'cf-domain': cloudflare}
-
-
-def install(aliases):
-    source = Path(sys.argv[0]).resolve()
-    directory = Path.home() / '.local/bin'
-    target = directory / 'credport'
-    links = [directory / name for name in ALIASES] if aliases else []
-    for path in links:
-        if os.path.lexists(path) and not (path.is_symlink() and os.readlink(path) == 'credport'):
-            raise ConfigError(f'{path} 已存在，未安装。去掉 --aliases 可保留原命令。')
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if os.path.lexists(target):
-        if target.is_symlink() or not target.is_file() or target.read_bytes() != source.read_bytes():
-            raise ConfigError(f'{target} 已存在且内容不同，未覆盖。')
-    else:
-        with tempfile.NamedTemporaryFile(dir=directory) as output, source.open('rb') as data:
-            shutil.copyfileobj(data, output)
-            output.flush()
-            os.fchmod(output.fileno(), 0o755)
-            os.link(output.name, target)
-    for path in links:
-        if not path.is_symlink():
-            path.symlink_to('credport')
-    print(f'已安装 {target}。请确保 {directory} 在 PATH 中。')
 
 
 def doctor():
@@ -62,11 +24,12 @@ def doctor():
         print('尚未导入映射，请执行 credport import <文件>。')
     else:
         print(profiles.summary(doc))
-    if doc is None or 'github' in doc:
-        for name in ('git', 'gh', '/usr/bin/ssh', '/usr/bin/ssh-agent', '/usr/bin/ssh-add'):
-            if not shutil.which(name):
-                print('缺少工具', name)
-                ready = False
+    dependencies = {tool for key, provider in REGISTRY.items() if doc is None or key in doc
+                    for tool in provider.dependencies}
+    for name in sorted(dependencies):
+        if not shutil.which(name):
+            print('缺少工具', name)
+            ready = False
     try:
         vault.encrypt('probe', os.urandom(32))
     except (OSError, subprocess.TimeoutExpired, ConfigError):
@@ -88,13 +51,12 @@ def doctor():
 
 
 def put(ref, replace):
-    if ref not in profiles.references(profiles.current()):
-        raise ConfigError('该引用未登记，请先检查映射。')
+    kind = profiles.credential_kind(profiles.current(), ref)
     vault.private_path(profiles.BASE, directory=True)
     if not replace and os.path.lexists(vault.STORE / vault.credential_name(ref)):
         raise ConfigError('凭据已存在，轮换时请显式指定 --replace。')
     if sys.stdin.isatty():
-        if ref.startswith('ssh/'):
+        if kind == 'ssh_private_key':
             raise ConfigError('请从可信来源经标准输入管道传入 SSH 私钥。')
         with warnings.catch_warnings():
             warnings.simplefilter('error', getpass.GetPassWarning)
@@ -114,21 +76,35 @@ def main():
     argv = sys.argv[1:]
     name = Path(sys.argv[0]).name
     if name in ALIASES:
-        return ALIASES[name].main(argv, name)
-    if argv and argv[0] in ('github', 'cloudflare'):
-        module = github if argv[0] == 'github' else cloudflare
-        return module.main(argv[1:], 'credport ' + argv[0])
+        return commands.execute(ALIASES[name], argv, name)
+    if argv and argv[0] in REGISTRY:
+        return commands.execute(REGISTRY[argv[0]], argv[1:], 'credport ' + argv[0])
 
     os.umask(0o077)
-    parser = argparse.ArgumentParser(prog='credport', description='按仓库和域名选择身份。映射可迁移，凭据在本机加密。')
-    parser.add_argument('--version', action='version', version='credport 0.1.0')
+    parser = commands.Parser(prog='credport', description='按目标选择身份。映射可迁移，凭据在本机加密。')
+    parser.add_argument('--version', action='version', version=f'credport {VERSION}')
     actions = parser.add_subparsers(dest='action', required=True, metavar='命令')
-    actions.add_parser('github', help='仓库、Git、gh 和 API 操作，等同 gh-repo')
-    actions.add_parser('cloudflare', help='域名、Wrangler 和 API 操作，等同 cf-domain')
+    for key, provider in REGISTRY.items():
+        alias = f'，等同 {provider.alias}' if provider.alias else ''
+        actions.add_parser(key, help=f'{provider.title} 操作{alias}')
+    commands.add_discovery(actions)
+    agent = actions.add_parser('agent', help='管理 Agent 用户级使用规则')
+    modes = agent.add_subparsers(dest='mode', required=True)
+    for mode, label in [('install', '安装规则'), ('status', '检查规则'), ('uninstall', '移除规则')]:
+        rule = modes.add_parser(mode, help=label)
+        rule.add_argument('client', choices=agent_rules.CLIENTS)
+        if mode != 'status':
+            rule.add_argument('--dry-run', action='store_true', help='预览变更，不写入文件')
+        else:
+            rule.set_defaults(dry_run=False)
     ui = actions.add_parser('ui', help='在本机启动凭据管理页面')
     ui.add_argument('--port', type=int, default=8743, help='本地端口，默认 8743')
-    setup = actions.add_parser('install', help='安装到 ~/.local/bin，不覆盖已有命令')
-    setup.add_argument('--aliases', action='store_true', help='同时创建 gh-repo 和 cf-domain 链接')
+    for action, label in [('install', '安装到 ~/.local/bin，不覆盖已有命令'),
+                          ('upgrade', '用当前程序包更新 ~/.local/bin/credport')]:
+        setup = actions.add_parser(action, help=label, description=label)
+        setup.add_argument('--aliases', action='store_true', help='补齐命令链接 ' + '、'.join(ALIASES))
+        if action == 'upgrade':
+            setup.add_argument('--dry-run', action='store_true', help='只检查版本和目标，不写入文件')
     actions.add_parser('example', help='输出虚构的映射样例')
     export = actions.add_parser('export', help='仅导出映射，绝不导出凭据')
     export.add_argument('--legacy', action='store_true', help='从旧版 accounts.json 和 domains.json 读取')
@@ -142,12 +118,19 @@ def main():
     secret.add_argument('--replace', action='store_true', help='替换已存在的凭据')
     actions.add_parser('doctor', help='检查依赖、加密能力和凭据文件，列出缺项')
     args = parser.parse_args(argv)
+    if args.action == 'providers':
+        return commands.discover(args)
+    if args.action == 'agent':
+        return agent_rules.run(args)
     if args.action == 'ui':
+        import console
         return console.serve(args.port)
-    if args.action == 'install':
-        install(args.aliases)
+    if args.action in ('install', 'upgrade'):
+        import installer
+        installer.install(Path(sys.argv[0]).resolve(), upgrade=args.action == 'upgrade',
+                          aliases=args.aliases, dry_run=getattr(args, 'dry_run', False))
     elif args.action == 'example':
-        print(json.dumps(EXAMPLE, indent=2))
+        print(json.dumps({'version': 1, **{key: p.example for key, p in REGISTRY.items()}}, indent=2))
     elif args.action == 'export':
         if args.check == bool(args.path):
             parser.error('请选择输出路径或 --check 其中一项。')

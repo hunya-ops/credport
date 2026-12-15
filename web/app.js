@@ -80,11 +80,10 @@ function render() {
     if (filter && row.service !== filter) continue;
     if (!Object.values(row.values).join(' ').toLowerCase().includes(query)) continue;
     const card = el('article', null, 'row');
-    const service = state.services[row.service].title;
+    const service = state.services[row.service];
     const head = el('div', null, 'account'), title = el('div');
-    title.append(el('strong', row.title), el('small', service + ' · ' + row.detail));
-    head.append(el('div', row.service === 'github' ? 'GH' : row.service === 'cloudflare' ? 'CF' : service.slice(0, 2),
-                   'badge ' + row.service), title);
+    title.append(el('strong', row.title), el('small', service.title + ' · ' + row.detail));
+    head.append(el('div', service.badge, 'badge ' + row.service), title);
     const credentials = el('div', null, 'credentials');
     for (const item of row.credentials) {
       const line = el('div', null, 'credential');
@@ -95,13 +94,16 @@ function render() {
       credentials.append(line);
     }
     const actions = el('div', null, 'bar small');
-    actions.append(button('编辑', () => edit(row), ''), button('移除', () => remove(row), 'link remove'));
+    if (Object.values(service.fields).some(field => !field.fixed)) {
+      actions.append(button('编辑', () => edit(row), ''));
+    }
+    actions.append(button('移除', () => remove(row), 'link remove'));
     card.append(head, credentials, actions);
     list.append(card);
   }
   if (!list.childElementCount) {
     const empty = el('div', null, 'panel empty');
-    empty.append(el('p', state.rows.length ? '没有匹配的配置' : '还没有账号或域名', 'muted'));
+    empty.append(el('p', state.rows.length ? '没有匹配的配置' : '还没有配置', 'muted'));
     if (!state.rows.length) empty.append(button('导入本机映射', legacy, ''));
     else empty.append(button('清除筛选', () => { filter = ''; $('search').value = ''; render(); }));
     list.append(empty);
@@ -147,14 +149,14 @@ function edit(row) {
   fields.append(label, group);
   select.onchange = () => {
     group.replaceChildren();
-    for (const [name, caption, hint, fixed] of state.services[select.value].fields) {
-      const field = el('label', caption);
-      const input = el(name === 'zones' ? 'textarea' : 'input');
+    for (const [name, spec] of Object.entries(state.services[select.value].fields)) {
+      const field = el('label', spec.label);
+      const input = el(spec.multiline ? 'textarea' : 'input');
       input.name = name;
       input.required = true;
-      input.readOnly = Boolean(row && fixed);
-      input.value = row?.values[name] ?? (name === 'host' || name === 'purpose' ? hint : '');
-      input.placeholder = hint;
+      input.readOnly = Boolean(row && spec.fixed);
+      input.value = row?.values[name] ?? spec.default;
+      input.placeholder = spec.hint;
       input.spellcheck = false;
       field.append(input);
       group.append(field);
@@ -164,7 +166,7 @@ function edit(row) {
   modal.showModal();
 }
 function put(row, item) {
-  const replace = item.state === 'saved', key = item.ref.startsWith('ssh/');
+  const replace = item.state === 'saved', key = item.kind === 'ssh_private_key';
   const input = el('input');
   input.type = key ? 'file' : 'password';
   input.autocomplete = 'new-password';

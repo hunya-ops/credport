@@ -4,21 +4,30 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 import gzip
 import hashlib
 import io
+import sys
 import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-MODULES = ('__main__', 'profiles', 'vault', 'agent', 'runtime', 'github', 'cloudflare', 'providers', 'console')
+sys.path.insert(0, str(ROOT / 'src'))
+from providers import DEFINITIONS, NATIVE
+from runtime import VERSION
+
+MODULES = ('__main__', 'profiles', 'vault', 'agent', 'runtime', 'providers', 'commands', 'console',
+           'http_service', 'agent_rules', 'installer', *(provider.id for provider in NATIVE))
 ASSETS = ('index.html', 'app.js', 'style.css')
 
 
 def build(target):
+    if len(set(MODULES)) != len(MODULES):
+        raise ValueError('服务模块与核心模块重名。')
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as file:
         path = Path(file.name)
         try:
             file.write(b'#!/usr/bin/python3 -I\n')
             with ZipFile(file, 'w') as app:
+                app.comment = f'CredPort {VERSION}'.encode('ascii')
                 for name in MODULES:
                     source = ROOT / 'src' / (name + '.py')
                     content = source.read_bytes()
@@ -26,6 +35,8 @@ def build(target):
                     app.writestr(ZipInfo(source.name), content, compress_type=ZIP_DEFLATED)
                 for name in ASSETS:
                     app.writestr(ZipInfo(name), (ROOT / 'web' / name).read_bytes(), compress_type=ZIP_DEFLATED)
+                for name, data in DEFINITIONS.items():
+                    app.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
             file.flush()
             path.chmod(0o755)
             path.replace(target)
@@ -34,14 +45,16 @@ def build(target):
 
 
 def release():
-    root = 'credport-0.1.0'
+    root = f'credport-{VERSION}'
     target = ROOT / 'dist' / (root + '.tar.gz')
-    names = ['.gitignore', '.python-version', 'README.md', 'USAGE-AI.md', 'build.py',
+    names = ['.gitignore', '.python-version', 'README.md', 'USAGE-AI.md', 'docs/provider-design.md', 'build.py',
              'dist/credport', 'dist/SHA256SUMS', 'tests/test_migration.py',
-             'tests/test_routing.py', 'tests/system_smoke.py']
+             'tests/test_routing.py', 'tests/test_providers.py', 'tests/test_http_service.py',
+             'tests/system_smoke.py', 'tests/agent_smoke.py']
     names.extend(f'web/{asset}' for asset in ASSETS)
     names.extend(['tests/test_console.py', 'AGENTS.md'])
     names.extend(f'src/{module}.py' for module in MODULES)
+    names.extend(f'src/{name}' for name in DEFINITIONS)
     with io.BytesIO() as stream:
         with tarfile.open(fileobj=stream, mode='w') as tar:
             for name in names:

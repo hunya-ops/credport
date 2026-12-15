@@ -16,17 +16,46 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     with tempfile.TemporaryDirectory() as root:
         env = {'PATH': '/usr/bin:/bin', 'HOME': root, 'LANG': 'C.UTF-8'}
-        def run(*args, data=b'', status=0):
-            result = subprocess.run([APP, *args], input=data, capture_output=True, env=env, cwd=root, timeout=35)
+        app = APP
+        project = Path(root) / 'project'
+        project.mkdir()
+
+        def run(*args, data=b'', status=0, cwd=root):
+            result = subprocess.run([app, *args], input=data, capture_output=True, env=env, cwd=cwd, timeout=35)
             if result.returncode != status:
                 sys.exit(f'{args[0]} failed ({result.returncode}), expected {status}')
             if data and (data in result.stdout or data in result.stderr):
                 sys.exit('Unexpected output')
             return result.stdout
 
+        run('install')
+        app = Path(root) / '.local/bin/credport'
+        run('doctor', status=1)
+        for client in ('codex', 'antigravity'):
+            run('agent', 'install', client, '--dry-run')
+            run('agent', 'install', client)
+            run('agent', 'status', client, cwd=project)
+        listing = json.loads(run('providers', 'list', '--json', cwd=project))
+        for entry in listing['providers']:
+            detail = json.loads(run('providers', 'describe', entry['id'], '--json', cwd=project))
+            if 'resolve' not in detail['operations']:
+                sys.exit('Missing local target resolution')
         file = Path(root) / 'input.json'
         file.write_bytes(run('example'))
         run('import', file)
+        profile = json.loads(run('github', 'resolve', '--repo', 'https://github.com/alice/site', cwd=project))
+        if profile['user'] != 'alice':
+            sys.exit('Unexpected GitHub identity')
+        run('github', 'resolve', '--repo', 'https://github.com/team/site', cwd=project, status=1)
+        # A missing credential or unregistered target must never start the requested command.
+        marker = project / 'unexpected'
+        def check_blocked(domain):
+            run('cloudflare', 'run', '--domain', domain, '--', '/usr/bin/touch', str(marker),
+                cwd=project, status=1)
+            if marker.exists():
+                sys.exit('Started a child without the required mapping and credential')
+
+        check_blocked('app.example.com')
         gh = 'github/github.com/alice'
         cf = next(iter(json.loads(file.read_text())['cloudflare']))
         value = secrets.token_hex(32).encode()
@@ -34,12 +63,15 @@ def main():
         run('put', gh, data=value, status=1)
         run('put', gh, '--replace', data=secrets.token_hex(32).encode())
         run('put', cf, data=value)
+        check_blocked('example.com.invalid')
+        gitlab = json.loads(run('gitlab', 'resolve', '--profile', 'docs'))
+        run('put', gitlab['token_ref'], data=value)
         ephemeral = subprocess.run(['/usr/bin/openssl', 'genrsa', '2048'], capture_output=True,
                                    env=env, cwd=root, timeout=10, check=True)
         run('put', 'ssh/github.com/alice', data=ephemeral.stdout)
         run('doctor')
         files = list((Path(root) / '.config/credport/credentials').iterdir())
-        if len(files) != 3 or any(f.stat().st_mode & 0o777 != 0o600 or value in f.read_bytes()
+        if len(files) != 4 or any(f.stat().st_mode & 0o777 != 0o600 or value in f.read_bytes()
                                   or b'PRIVATE KEY' in f.read_bytes() for f in files):
             sys.exit('Unexpected vault contents')
         # Prove a stored value reaches only the intended child, without printing it.
@@ -48,7 +80,9 @@ def main():
         child = ("import hashlib,os,sys; "
                  "sys.exit(hashlib.sha256(os.environ['CLOUDFLARE_API_TOKEN'].encode()).hexdigest() != "
                  + repr(digest) + ")")
-        run('cloudflare', 'run', '--domain', 'example.com', '--', '/usr/bin/python3', '-I', '-c', child)
+        run('cloudflare', 'run', '--domain', 'app.example.com', '--', '/usr/bin/python3', '-I', '-c', child,
+            cwd=project)
+        print('PASS  fresh install, both clients, discovery, cross-project routing and missing credentials')
         print('PASS  systemd-creds, rotation, single-key agent, ciphertext permissions, child injection')
 
 

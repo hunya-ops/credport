@@ -110,18 +110,19 @@ def store_secret(reference, secret, replace=False):
 
 def put(ref, raw, replace=False):
     from agent import identity
-    from profiles import current, references
+    from profiles import credential_kind, current
 
     private_path(BASE, directory=True)
-    if ref not in references(current()):
-        raise CredentialError('该引用未登记。')
+    kind = credential_kind(current(), ref)
     if not 0 < len(raw) <= 65536:
         raise ConfigError('凭据必须为 1 到 65536 字节。')
-    if ref.startswith('ssh/'):
+    if kind == 'ssh_private_key':
         if not raw.endswith(b'\n'):
             raw += b'\n'
         with identity(raw):
             pass
-    else:
+    elif kind == 'token':
         raw = validate_token(raw).encode()
+    else:
+        raise CredentialError('不支持的凭据类型。')
     store_secret(ref, raw, replace)

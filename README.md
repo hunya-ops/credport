@@ -1,6 +1,110 @@
 # CredPort
 
-一份命令行工具管理多个 GitHub 身份与 Cloudflare 账户。GitHub 按仓库 URL 选择账号、提交身份与 SSH 密钥。Cloudflare 按完整域名标签匹配最具体的 Zone 和凭据。两者都能单独使用。
+CredPort 在本机加密保存凭据。GitHub 按仓库 URL 选择账号、提交身份与 SSH 密钥，Cloudflare 按域名匹配最具体的 Zone，GitLab.com 按配置名核验用户并查询项目。各服务可以单独使用。
+
+## 在新服务器上接入 Agent
+
+可以把这句话交给新服务器上的 Codex 或 Antigravity Hub。
+
+> 请按 https://github.com/hunya-ops/credport/blob/v0.2.0/USAGE-AI.md 安装 CredPort，给当前客户端启用用户级规则。以后使用凭据先通过 CredPort 匹配目标。缺少凭据时告诉我如何安全录入，别在聊天里索要密钥。
+
+需要 Linux、`/usr/bin/python3` 3.10+ 和支持用户凭据的 systemd 256+。推荐 Debian 13 或 Ubuntu 26.04。以运行 Agent 的日常开发用户执行。若两个客户端使用不同的 Linux 账号，各自安装并录入凭据。
+
+### 下载安装
+
+从 [v0.2.0 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.2.0) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
+
+```bash
+(
+  set -eu
+  download_dir=$(mktemp -d)
+  cd "$download_dir"
+  release=https://github.com/hunya-ops/credport/releases/download/v0.2.0
+  curl -fsSLO --proto '=https' --proto-redir '=https' "$release/credport"
+  curl -fsSLO --proto '=https' --proto-redir '=https' "$release/SHA256SUMS"
+  sha256sum --check --strict SHA256SUMS
+  chmod 755 credport
+  ./credport install
+  unlink credport
+  unlink SHA256SUMS
+  rmdir "$download_dir"
+)
+```
+
+也可以从可信源码根目录构建安装。
+
+```bash
+python3 build.py
+./dist/credport install
+```
+
+安装后运行 `~/.local/bin/credport --version`、`~/.local/bin/credport providers list --json` 和 `~/.local/bin/credport doctor`。首次运行 `doctor` 可能提示映射或凭据缺失。由用户在[管理页面](#从-mac-管理-linux-服务器)录入，随后重新检查。Agent 无需接收 Token、SSH 私钥或一次性访问码。普通 `install` 只安装程序，已有同名不同内容的程序不会被覆盖。
+
+### Codex
+
+```bash
+~/.local/bin/credport agent install codex --dry-run
+~/.local/bin/credport agent install codex
+~/.local/bin/credport agent status codex
+```
+
+按 [Codex 指令加载顺序](https://learn.chatgpt.com/docs/agent-configuration/agents-md)，规则写入 `$CODEX_HOME`（默认 `~/.codex`）下非空的 `AGENTS.override.md`，否则写入 `AGENTS.md`。预览会显示选择的文件。若临时覆盖文件稍后移走，请再次检查状态。规则段被编辑或被其他文件覆盖时，工具会报告冲突。
+
+### Antigravity Hub
+
+```bash
+~/.local/bin/credport agent install antigravity --dry-run
+~/.local/bin/credport agent install antigravity
+~/.local/bin/credport agent status antigravity
+```
+
+按 [Antigravity 全局规则规范](https://antigravity.google/docs/rules)，在默认规则目录创建 `~/.gemini/config/rules/credport.md`，以 `trigger: always_on` 启用。不会修改现有的 `AGENTS.md`、`GEMINI.md` 或 Hub 设置。文件已存在且内容不同时保留原文。其他读取该规则目录的 Antigravity 客户端也会看到此规则。命令中的 `antigravity-hub` 与 `antigravity` 等效。
+
+### 验证与移除
+
+安装后在新项目中新建会话，请 Agent 查询一个已登记的仓库，检查它是否调用本机的服务发现和匹配命令。再使用未登记的目标，确认它停止并说明缺项。`status` 只检查本机程序和用户级规则文件，项目指令、客户端设置和已有身份规则仍可能影响实际行为。
+
+移除规则时先运行 `~/.local/bin/credport agent uninstall codex --dry-run` 预览，Antigravity Hub 请将 `codex` 换为 `antigravity`。去掉 `--dry-run` 执行。其他指令、程序、映射和密文均保留。
+
+## 升级已安装的程序
+
+在可信的新版源码目录构建后，用**新构建的程序**执行升级。已有发行包时先核对来源和校验和，再从解压目录执行相同的 `./dist/credport` 命令。
+
+```bash
+python3 build.py
+./dist/credport upgrade --dry-run
+./dist/credport upgrade
+~/.local/bin/credport --version
+~/.local/bin/credport providers list
+```
+
+`upgrade` 在本地检查已有安装，用同目录临时文件原子替换 `~/.local/bin/credport`。预览只检查目标。重复执行相同构建不会改写文件。同版本的不同构建可显式更新。遇到降级、未知程序、符号链接或多重硬链接会停止。安装程序不会下载更新，版本标识只用于识别格式，无法认证下载来源。
+
+升级保留已有别名、映射、密文和 Agent 规则。需要补齐别名时，在预览和升级命令中都加上 `--aliases`。若目标名称已被其他工具占用，去掉该参数可保留原命令。升级后按需要执行 `credport agent status codex` 或 `credport agent status antigravity` 核对规则。
+
+## 查询本机支持的服务
+
+从源码目录执行 `python3 build.py` 后即可查询，无需先导入映射。安装后可将 `./dist/credport` 换成 `credport`。
+
+```bash
+./dist/credport providers list
+./dist/credport providers describe github
+./dist/credport providers describe cloudflare --json
+```
+
+两条查询命令都支持 `--json`，只读取程序内置定义。列表列出服务和操作，详情包含目标参数、命令示例、使用限制及操作可能产生的影响。已支持的操作仍需在实际任务中核验身份和权限。Agent 可参考[助手操作约定](USAGE-AI.md)。
+
+## GitLab.com 只读查询
+
+在管理页添加 GitLab.com 配置，填写配置名、GitLab 数字用户 ID 和项目 ID，再单独录入有权读取当前用户及目标项目的个人访问令牌。配置名如 `docs`，用实际名称替换示例。
+
+```bash
+credport providers describe gitlab --json
+credport gitlab resolve --profile docs
+credport gitlab call project --profile docs
+```
+
+`resolve` 只查本机映射。`call project` 先请求 `GET /api/v4/user`，仅在用户 ID 一致时读取项目，核对项目 ID 后输出 `id` 和 `path_with_namespace`。更换账号或项目时新建配置并录入对应令牌。此服务不支持自建实例、写入或任意命令。
 
 ## 从 Mac 管理 Linux 服务器
 
@@ -36,7 +140,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~
 
 `--legacy` 读取当前用户的 `~/.config/github/accounts.json` 和 `~/.config/cloudflare/domains.json`，支持指向共享目录的链接。以后从已安装的 credport 迁出时，改用 `credport export "$HOME/credport-profiles.json"`。
 
-通过可信通道把 `dist/credport-0.1.0.tar.gz` 和 `~/credport-profiles.json` 分开传到新机的主目录。发行包含程序、源码、文档和测试。映射含个人及基础设施信息，请单独保管，不要放进公开仓库。只需程序时也可直接携带 `dist/credport`。
+通过可信通道把构建输出的版本化发行包和 `~/credport-profiles.json` 分开传到新机的主目录。发行包含程序、源码、文档和测试。映射含个人及基础设施信息，请单独保管，不要放进公开仓库。只需程序时也可直接携带 `dist/credport`。
 
 ### 2. 在新机安装
 
@@ -46,8 +150,9 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~
 
 ```bash
 cd "$HOME"
-tar -xzf credport-0.1.0.tar.gz
-cd credport-0.1.0/dist
+archive=credport-0.2.0.tar.gz
+tar -xzf "$archive"
+cd "${archive%.tar.gz}/dist"
 sha256sum -c SHA256SUMS
 ./credport install --aliases
 export PATH="$HOME/.local/bin:$PATH"
@@ -114,12 +219,24 @@ cf-domain run --domain www.example.com -- ./node_modules/.bin/wrangler whoami
 - 将映射导出到新文件后编辑，用 `credport import --replace 文件路径` 整体替换。轮换单项凭据使用 `credport put --replace 引用`。删除映射不会销毁旧密文。配置在 `~/.config/credport/profiles.json`，密文在 `~/.config/credport/credentials/`。
 - 本工具不包含共享项目、跨系统用户同步、AI 客户端或自动部署服务。多个系统用户可以导入同一份映射，分别恢复凭据。新机需要让助手沿用操作习惯时，可参考 [助手操作约定](USAGE-AI.md)。
 
+## 添加只读 HTTP 服务
+
+扩展范围、凭据绑定和 Agent 验收用例见[服务扩展与 Agent 接入方案](docs/provider-design.md)。
+
+1. 参考 [GitLab 定义](src/services/gitlab.json)，在 `src/services/` 添加同名 JSON 文件。定义仅含固定主机、正整数绑定字段、单个 Token 的认证方式、身份校验和命名 GET 操作。响应必须是包含整数 `id` 的对象，其他输出字段须为字符串。
+2. 在 [providers.py](src/providers.py) 的 `HTTP_HOSTS` 登记服务标识与已核对的主机。服务标识使用小写字母开头的字母、数字和下划线。即使配置文件或当前项目中存在同名 JSON，程序也只使用构建时打包的定义。
+3. 为服务增加离线测试，执行构建和验证。Web 表单、凭据绑定、`resolve`、`call` 和发现接口由定义生成。
+
+目前支持 `header` 配合 `PRIVATE-TOKEN` 或 `X-API-Key`，以及 `bearer` 配合 `Authorization`。协议固定为 HTTPS，拒绝跳转，单次响应上限为 1 MiB。声明不得包含真实凭据或用户映射。
+
 ## 从源码构建和测试
 
-从源码根目录执行。构建使用明确的文件清单。测试使用临时目录、虚构配置和 OpenSSL 生成的一次性密钥，不连接 GitHub 或 Cloudflare。系统测试需要本机能访问 systemd 凭据服务及 Unix 套接字。
+从源码根目录执行。构建使用明确的文件清单。测试使用临时目录、虚构配置、模拟 HTTP 响应和 OpenSSL 生成的一次性密钥，不连接远端服务。系统测试需要本机能访问 systemd 凭据服务及 Unix 套接字。
 
 ```bash
 python3 build.py
 python3 -I -m unittest discover -s tests -v
 python3 -I tests/system_smoke.py
 ```
+
+可选执行 `python3 -I tests/agent_smoke.py`。此检查需要支持 `debug prompt-input` 的 Codex CLI，使用临时用户目录，在两个项目中验证新会话输入随规则安装和移除而变化，不调用模型。

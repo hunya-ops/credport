@@ -50,12 +50,13 @@ def snapshot(doc):
     for row in providers.records(doc):
         refs = row.pop('refs')
         row['credentials'] = []
-        for name, ref in refs.items():
+        for kind, ref in refs.items():
+            name = providers.REGISTRY[row['service']].credentials[kind]
             state, stamp = status(ref)
-            row['credentials'].append(dict(name=name, ref=ref, state=state, updated=stamp))
+            row['credentials'].append(dict(name=name, kind=kind, ref=ref, state=state, updated=stamp))
         rows.append(row)
     version = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
-    services = {key: dict(title=provider.title, fields=provider.fields)
+    services = {key: dict(title=provider.title, badge=provider.badge, fields=provider.fields)
                 for key, provider in providers.REGISTRY.items()}
     return dict(revision=version, rows=rows, services=services)
 

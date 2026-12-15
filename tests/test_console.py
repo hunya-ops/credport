@@ -81,6 +81,17 @@ class Console(unittest.TestCase):
         current['revision'] = result['revision']
         self.assertEqual(self.request('remove', current)['rows'], [])
 
+    def test_registered_form_and_credential_types(self):
+        saved = self.request('save', dict(revision=self.login(), service='github', values=self.alice))
+        services = saved['services']
+        self.assertEqual(services['github']['fields']['host']['default'], 'github.com')
+        self.assertTrue(services['github']['fields']['user']['fixed'])
+        self.assertEqual(services['cloudflare']['fields']['purpose']['default'], 'dev')
+        self.assertTrue(services['cloudflare']['fields']['zones']['multiline'])
+        self.assertEqual([c['kind'] for c in saved['rows'][0]['credentials']], ['token', 'ssh_private_key'])
+        self.request('put', dict(revision=saved['revision'], kind='token',
+                                 ref='ssh/github.com/alice', value='invalid'), expected=400)
+
     def test_zone_group(self):
         fields = dict(account='a' * 32, purpose='dev', zones='example.com ' + 'b' * 32)
         group = dict(revision=self.login(), service='cloudflare', values=fields)
@@ -91,6 +102,21 @@ class Console(unittest.TestCase):
         self.request('save', group, expected=400)
         fields['zones'] = 'new.example.com ' + 'c' * 32
         self.assertEqual(self.request('save', group)['rows'][0]['title'], 'new.example.com')
+
+    def test_declared_service_form_and_removal(self):
+        values = dict(profile='docs', user_id='42', project_id='88')
+        create = dict(revision=self.login(), service='gitlab', values=values)
+        self.request('save', dict(create, values=dict(values, project_id=' 0 ')), expected=400)
+        saved = self.request('save', create)
+        self.assertEqual(saved['rows'][0]['values'], values)
+        self.assertTrue(all(f['fixed'] for f in saved['services']['gitlab']['fields'].values()))
+        self.assertEqual(json.loads(profiles.CONFIG.read_text())['gitlab']['docs']['project_id'], 88)
+        edit = dict(revision=saved['revision'], service='gitlab', key='docs')
+        self.request('save', dict(edit, values=dict(values, user_id='43')), expected=400)
+        self.request('save', dict(edit, values=dict(values, project_id='89')), expected=400)
+        self.request('remove', dict(edit, revision=create['revision']), expected=400)
+        self.assertEqual(self.request('remove', edit)['rows'], [])
+        self.assertEqual(json.loads(profiles.CONFIG.read_text()), {'version': 1})
 
     def test_secret_is_write_only(self):
         state = self.request('save', dict(revision=self.login(), service='github', values=self.alice))

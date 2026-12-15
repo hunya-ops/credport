@@ -1,5 +1,4 @@
 """Select Cloudflare credentials by exact DNS labels."""
-import argparse
 import json
 from pathlib import Path
 import sys
@@ -89,19 +88,7 @@ def api_request(profile, method, path, data_file=None):
         return 0
 
 
-def main(argv, prog):
-    parser = argparse.ArgumentParser(prog=prog, description="按项目域名匹配全局 Cloudflare 配置并解密主机凭据。")
-    subparsers = parser.add_subparsers(dest="action", required=True)
-    for name in ("resolve", "run", "api"):
-        subparser = subparsers.add_parser(name)
-        subparser.add_argument("--domain", required=True, help="当前任务的完整项目域名")
-        if name == "run":
-            subparser.add_argument("command", nargs=argparse.REMAINDER)
-        elif name == "api":
-            subparser.add_argument("method", choices=("GET", "POST", "PUT", "PATCH", "DELETE"))
-            subparser.add_argument("path", help="支持 {account_id} 与 {zone_id} 占位符")
-            subparser.add_argument("--data-file", help="JSON 请求体文件")
-    args = parser.parse_args(argv)
+def execute(args):
     try:
         profile = resolve(args.domain)
         if args.action == "resolve":
@@ -109,7 +96,9 @@ def main(argv, prog):
             return 0
         if args.action == "run":
             return run_command(profile, args.command)
-        return api_request(profile, args.method, args.path, args.data_file)
+        if args.action == 'api':
+            return api_request(profile, args.method, args.path, args.data_file)
+        raise ConfigError('未知操作。请运行 credport providers describe cloudflare。')
     except ConfigError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1

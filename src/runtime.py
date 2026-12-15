@@ -5,9 +5,20 @@ import subprocess
 import sys
 import threading
 
+VERSION = '0.2.0'
+
 
 class ConfigError(ValueError):
     pass
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ConfigError('JSON 包含重复字段。')
+        result[key] = value
+    return result
 
 
 def clean_environment():
