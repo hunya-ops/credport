@@ -47,6 +47,7 @@ class Diagnostics(unittest.TestCase):
                     profiles.current()
                 result = self.report()
                 self.assertEqual(result['mapping'], expected)
+                self.assertIn('resolve_target', ' '.join(result['hints']))
                 self.assertFalse(result['can_resolve'])
                 self.assertIsNone(result['credential_files'])
                 self.assertIsNone(result['missing_tools'])
@@ -63,6 +64,7 @@ class Diagnostics(unittest.TestCase):
                 self.encrypt.side_effect = error
                 result = self.report()
                 self.assertTrue(result['can_resolve'])
+                self.assertNotIn('resolve_target', ' '.join(result['hints']))
                 self.assertEqual(result['systemd_creds'], expected)
                 self.assertEqual(result['credential_files'], {'not_found': 1})
 

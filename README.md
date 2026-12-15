@@ -6,20 +6,20 @@ CredPort 在本机加密保存凭据。GitHub 按仓库 URL 选择账号、提�
 
 可以把这句话交给新服务器上的 Codex 或 Antigravity Hub。
 
-> 请按 https://github.com/hunya-ops/credport/blob/v0.3.0/USAGE-AI.md 安装 CredPort，给当前客户端启用用户级规则。以后使用凭据先通过 CredPort 匹配目标。缺少凭据时告诉我如何安全录入，别在聊天里索要密钥。
+> 请按 https://github.com/hunya-ops/credport/blob/v0.3.1/USAGE-AI.md 安装 CredPort，给当前客户端启用用户级规则。以后使用凭据先通过 CredPort 匹配目标。缺少凭据时告诉我如何安全录入，别在聊天里索要密钥。
 
 需要 Linux、`/usr/bin/python3` 3.10+ 和支持用户凭据的 systemd 256+。推荐 Debian 13 或 Ubuntu 26.04。以运行 Agent 的日常开发用户执行。若两个客户端使用不同的 Linux 账号，各自安装并录入凭据。
 
 ### 下载安装
 
-从 [v0.3.0 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.3.0) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
+从 [v0.3.1 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.3.1) 下载单文件程序和校验和。以下命令在临时目录校验后执行，任一步失败就停止。校验和用于发现传输损坏，下载前仍需核对仓库和版本。
 
 ```bash
 (
   set -eu
   download_dir=$(mktemp -d)
   cd "$download_dir"
-  release=https://github.com/hunya-ops/credport/releases/download/v0.3.0
+  release=https://github.com/hunya-ops/credport/releases/download/v0.3.1
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/credport"
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/SHA256SUMS"
   sha256sum --check --strict SHA256SUMS
@@ -83,7 +83,15 @@ MCP 是可选的接入方式。客户端使用标准输入输出启动本机安�
 | Codex | `~/.local/bin/credport mcp config codex` | 将 TOML 段加入 `$CODEX_HOME/config.toml`，默认在 `~/.codex` |
 | Antigravity Hub | `~/.local/bin/credport mcp config antigravity` | 在 [MCP 设置](https://antigravity.google/docs/mcp/) 中确认配置文件，通常是 `~/.gemini/config/mcp_config.json`，仅合并 `mcpServers.credport` |
 
-Codex 也可在没有同名配置时使用 `codex mcp add credport -- "$HOME/.local/bin/credport" mcp serve`。两种配置方式选一种。启用 v3 规则后新建会话，用自然语言询问已授权仓库的提交身份或域名匹配的 Zone。核对工具调用记录中的 `credport` 服务和 `resolve_target`。首次调用可能需要客户端审批。Hub 2.40.1 的非交互测试已验证工具发现和调用请求，尚未验证审批后返回结果。遇到等待审批请检查交互会话，不要关闭沙箱。
+Codex 也可在没有同名配置时使用 `codex mcp add credport -- "$HOME/.local/bin/credport" mcp serve`。两种配置方式选一种。启用 v3 规则后新建会话，用自然语言询问已授权仓库的提交身份或域名匹配的 Zone。核对工具调用记录中的 `credport` 服务和 `resolve_target`。
+
+**Antigravity Hub 2.40.1 首次审批**（macOS 桌面端通过 SSH 连接 Linux 实测）
+
+1. 在可信终端安装规则、合并 MCP 配置。默认终端沙箱可能看不到这些配置、映射和 systemd 用户服务。Hub 会自动发现配置变更，下一轮或新会话可用。在 Settings → Projects → 当前项目 → Customizations → Mcp Tools 确认发现 `credport`。
+2. 首次查询请用交互会话。即使使用 Auto，Hub 也会对只读工具请求审批。非交互会话可能一直等待。核对工具和程序来源后，可仅对 `credport/resolve_target` 选择“始终允许”。在 Settings → General → MCP Tools 核对或撤销这一条授权。不要放行所有工具或关闭沙箱。
+3. 新建会话，分别询问已授权与未授权的目标。实测前者无需再次审批即可查询，后者仍被 CredPort 拒绝。Hub 的工具审批与 CredPort 的逐目标授权相互独立。它们都不授权部署或推送。
+
+`agy` CLI 1.5.31 与 Hub 共用 MCP 服务配置，但 CLI 的 `~/.gemini/antigravity-cli/settings.json` 不管理 Hub 审批。沙箱里的 `agy mcp list` 可能显示空列表，先在可信终端复核。
 
 **3. 按需启用远端核验。** 本地工具 `resolve_target` 不解密凭据，返回 GitHub 账号、姓名和邮箱，Cloudflare Zone 名和 ID，或 GitLab 用户和项目 ID。若还要核验远端只读访问，在可信终端对具体目标再次授权，同时给客户端配置中的服务启动参数追加 `--enable-verify` 并重启服务。
 
@@ -203,7 +211,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~
 
 ```bash
 cd "$HOME"
-archive=credport-0.3.0.tar.gz
+archive=credport-0.3.1.tar.gz
 tar -xzf "$archive"
 cd "${archive%.tar.gz}/dist"
 sha256sum -c SHA256SUMS

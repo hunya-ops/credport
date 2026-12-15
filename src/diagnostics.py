@@ -71,6 +71,8 @@ def inspect_environment():
         hints.append('已读取映射，尚无可匹配的目标。')
     elif mapping != 'ok':
         hints.append('resolve 需要读取 profiles.json。映射不可见，无法判断目标是否登记。')
+        hints.append('若已接入可信的 CredPort MCP，请优先用 resolve_target 查询本地映射。'
+                     '等待审批或遭到拒绝时停止，勿改用其他命令绕过。')
     if any(s != 'ok' for s in files.values()):
         hints.append('使用凭据需要读取对应密文，请核对目录和文件权限。')
     if crypto != 'ok':

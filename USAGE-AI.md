@@ -7,10 +7,10 @@
 用户要求安装并长期使用 CredPort 时，按以下顺序操作。
 
 1. 确认当前客户端、日常系统用户及主目录。用 `/usr/bin/python3 --version` 和 `systemd-creds --version` 检查环境，需要 Linux、Python 3.10+ 及 systemd 256+。GitHub 还需要 Git、gh 和 OpenSSH 客户端。缺少依赖时按目标系统的安装权限处理。
-2. 按 [v0.3.0 下载安装说明](https://github.com/hunya-ops/credport/blob/v0.3.0/README.md#下载安装) 在临时目录下载并校验，或从可信源码执行 `python3 build.py` 和 `./dist/credport install`。保留已有的同名程序，不自动覆盖或更改登录脚本。下文的 `credport` 均使用 `~/.local/bin/credport`，无需依赖 PATH。
+2. 按 [v0.3.1 下载安装说明](https://github.com/hunya-ops/credport/blob/v0.3.1/README.md#下载安装) 在临时目录下载并校验，或从可信源码执行 `python3 build.py` 和 `./dist/credport install`。保留已有的同名程序，不自动覆盖或更改登录脚本。下文的 `credport` 均使用 `~/.local/bin/credport`，无需依赖 PATH。
 3. 执行 `credport --version`、`credport providers list --json` 和 `credport doctor`。初次安装缺少映射时 `doctor` 返回 1，仍可继续安装规则。单独报告加解密自检失败或工具缺失。
 4. Codex 选 `codex`，Antigravity Hub 选 `antigravity`。将下列命令中的 `CLIENT` 换为对应名称，依次执行 `credport agent install CLIENT --dry-run`、`credport agent install CLIENT` 和 `credport agent status CLIENT`。仅要求安装程序时跳过此步。若规则有冲突，保留原文并报告文件路径。
-5. 请用户在自己的终端开启 [SSH 隧道和管理页](https://github.com/hunya-ops/credport/blob/v0.3.0/README.md#从-mac-管理-linux-服务器)，自行录入凭据。不要代收访问码、Token 或私钥，不要导入示例数据。随后复查 `doctor`。分别报告已安装的程序、规则、缺失项及实际核验过的远端身份。
+5. 请用户在自己的终端开启 [SSH 隧道和管理页](https://github.com/hunya-ops/credport/blob/v0.3.1/README.md#从-mac-管理-linux-服务器)，自行录入凭据。不要代收访问码、Token 或私钥，不要导入示例数据。随后复查 `doctor`。分别报告已安装的程序、规则、缺失项及实际核验过的远端身份。
 6. 请用户新开会话并给出已登记的目标，例如“只查本机配置，告诉我这个仓库会用哪个 GitHub 账号”。核对实际工具调用是否先发现服务并匹配目标。再用未登记目标确认会停止。规则文件完整只代表安装成功。
 
 ## 更新已有安装
@@ -20,6 +20,8 @@
 升级程序会保留原有规则。若已启用的客户端报告规则 v1 或 v2，按首次接入第 4 步预览并更新到 v3，保留用户修改的规则并报告冲突。新建会话后再验证行为。
 
 ## 已接入 MCP 时
+
+Antigravity Hub 2.40.1 会自动发现配置变更，已有会话可能要等下一轮。首次调用请用交互会话，即使 Auto 预设也可能等待审批。用户可在审批卡片仅对 `credport/resolve_target` 选择“始终允许”，在 Settings → General → MCP Tools 管理。不要修改 Hub 权限文件，也不要将 CLI 的权限设置当作 Hub 设置。
 
 1. 确认使用用户信任的 `credport` MCP 服务。查询提交身份、Zone 或 GitLab 项目时优先用 `resolve_target`，只传 `service` 和 `target`。参数示例为 `{"service":"cloudflare","target":"app.example.com"}`。GitHub 使用完整 GitHub.com 仓库 URL，GitLab 使用本地配置名。
 2. 只有用户要求且允许联网时才使用 `verify_target`。此工具需要单独启用和逐目标授权，只验证只读访问。不要据此推断写权限。
@@ -31,7 +33,7 @@
 遇到无法读取、未找到文件或权限不足时运行 `~/.local/bin/credport agent doctor --json`，即使返回 1 也要读取 JSON。输出只反映当前执行环境。
 
 - `can_resolve` 为真即可尝试本地匹配。`systemd_creds` 失败只影响加解密。服务发现不需要用户映射。
-- 映射状态为 `not_found`、`permission_denied` 或 `unreadable` 时，报告读取限制，停止依赖它的操作。不能断言目标未登记或凭据缺失。仅在成功读取映射后判断目标是否登记。
+- 映射状态为 `not_found`、`permission_denied` 或 `unreadable` 时，报告读取限制，停止依赖该进程直接读映射的操作。不能断言目标未登记或凭据缺失。已接入可信 MCP 时，本地查询优先使用 `resolve_target`。规则目录只读时，在可信终端执行安装。
 - 需要对照时，用同一用户在可信终端运行 `credport agent doctor`。若仅 Agent 失败，核对主目录和沙箱权限，不重录凭据、不自行改变沙箱设置。需要额外授权时说明具体命令和用途。
 - `credential_files` 是汇总计数。某个文件未找到不代表当前目标缺少凭据。仅在可信终端核实具体引用确实缺失后再补录。
 

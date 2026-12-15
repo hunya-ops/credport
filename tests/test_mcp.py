@@ -98,6 +98,16 @@ class MCP(unittest.TestCase):
         self.assertEqual(out[-1]['id'], 0)
         self.assertFalse(self.policy.exists())
 
+    def test_initialize_guidance_matches_enabled_tools(self):
+        for enabled in (False, True):
+            init, listing = self.serve(*START, message('tools/list'), remote=enabled)
+            hint = init['result']['instructions']
+            self.assertIn('resolve_target', hint)
+            self.assertEqual('verify_target' in hint, enabled)
+            self.assertTrue(all(tool['name'] in hint for tool in listing['result']['tools']))
+            self.assertNotIn('example.com', hint)
+            self.assertFalse(self.policy.exists())
+
     def test_packaged_service_limits_fields_and_targets(self):
         self.assertTrue(self.serve(*START, query())[-1]['result']['isError'])
         for service, target in [('github', REPO), ('cloudflare', DOMAIN), ('gitlab', 'docs')]:
@@ -220,6 +230,7 @@ class MCP(unittest.TestCase):
             self.assertTrue(mcp_server.call(query('cloudflare', DOMAIN)['params'], False)['isError'])
 
     def test_config_only_prints_client_snippets(self):
+        self.assertIn('credport/resolve_target', self.cli('mcp', 'config', '--help'))
         self.assertIn('[mcp_servers.credport]', self.cli('mcp', 'config', 'codex'))
         hub = json.loads(self.cli('mcp', 'config', 'antigravity-hub', '--enable-verify'))
         self.assertEqual(hub['mcpServers']['credport'], dict(command=str(self.home / '.local/bin/credport'),

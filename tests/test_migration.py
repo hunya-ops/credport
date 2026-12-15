@@ -1,4 +1,6 @@
 """Exercise the distributable in clean homes. No accounts or network required."""
+import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -201,6 +203,15 @@ class Migration(unittest.TestCase):
             self.assertIn('权限', result.stderr)
         finally:
             parent.chmod(0o700)
+
+    def test_agent_rules_read_only_mounts_have_actionable_errors(self):
+        args = argparse.Namespace(mode='install', client='antigravity', dry_run=False)
+        with patch.object(agent_rules, 'run_in_directory', side_effect=OSError(errno.EROFS, 'read-only')):
+            with self.assertRaisesRegex(agent_rules.ConfigError, '只读.*可信终端.*agent install antigravity'):
+                agent_rules.run(args)
+        with patch.object(agent_rules, 'run_in_directory', side_effect=OSError(errno.ENOSPC, 'disk full')):
+            with self.assertRaises(OSError):
+                agent_rules.run(args)
 
     def test_agent_rules_preserve_user_content(self):
         root = self.home / '.codex'

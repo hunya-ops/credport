@@ -11,6 +11,10 @@ from runtime import ConfigError, VERSION, unique_object
 
 VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 LIMIT = 64 * 1024
+INSTRUCTIONS = ('用 resolve_target 查询已授权目标的本地映射。等待审批、被拒绝或绑定变化时停止，'
+                '不要自行授权、绕过限制或索取密钥。')
+HUB_HINT = ('在可信终端将 mcpServers.credport 合并到 ~/.gemini/config/mcp_config.json。'
+            '新建 Hub 交互会话，首次查询时仅审批 credport/resolve_target。')
 
 
 def add_cli(actions):
@@ -25,7 +29,7 @@ def add_cli(actions):
             sub.add_argument('--verify', action='store_true', help='允许为该目标执行指定远端 GET 核验')
             sub.add_argument('--replace', action='store_true', help='替换该目标已有的身份或权限')
     modes.add_parser('list', help='列出本用户允许访问的目标')
-    config = modes.add_parser('config', help='输出客户端配置片段，不写文件')
+    config = modes.add_parser('config', help='输出客户端配置片段，不写文件', epilog=HUB_HINT)
     config.add_argument('client', choices=('codex', 'antigravity', 'antigravity-hub'))
     serve = modes.add_parser('serve', help='在标准输入输出上启动 MCP，默认仅本地查询')
     for sub in (config, serve):
@@ -45,6 +49,8 @@ def run(args):
         else:
             print(json.dumps({'mcpServers': {'credport': dict(command=command, args=argv)}},
                              ensure_ascii=False, indent=2))
+            if sys.stdout.isatty() and sys.stderr.isatty():
+                print(HUB_HINT, file=sys.stderr)
     else:
         mcp_access.manage(args)
 
@@ -121,7 +127,10 @@ class Session:
             if self.phase != 'new' or not isinstance(version, str):
                 return error(-32602, 'Invalid initialization', rid)
             self.phase = 'starting'
-            result = dict(protocolVersion=version if version in VERSIONS else VERSIONS[0],
+            instructions = INSTRUCTIONS
+            if self.enable_verify:
+                instructions += '仅经用户明确授权联网时使用 verify_target，只读核验不能证明写权限。'
+            result = dict(protocolVersion=version if version in VERSIONS else VERSIONS[0], instructions=instructions,
                           capabilities={'tools': {}}, serverInfo=dict(name='credport', version=VERSION))
         elif self.phase != 'ready':
             return error(-32002, 'Server not initialized', rid)

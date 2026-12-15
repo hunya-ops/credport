@@ -1,4 +1,5 @@
 """Install and remove user guidance without changing unrelated client settings."""
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -198,6 +199,12 @@ def run(args):
     except PermissionError as error:
         path = error.filename or '用户规则目录'
         raise ConfigError(f'没有访问 {path} 的权限，请核对文件所有者和目录权限。') from None
+    except OSError as error:
+        if error.errno != errno.EROFS:
+            raise
+        path = error.filename or '用户规则目录'
+        raise ConfigError(f'{path} 所在文件系统只读，可能受到沙箱限制。'
+                          f'请用同一用户在可信终端执行 credport agent {args.mode} {args.client}。') from None
 
 
 def run_in_directory(root, args):
