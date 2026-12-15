@@ -1,6 +1,6 @@
 # CredPort Agent 操作指南
 
-本指南适用于 v0.5.2，支持 Codex 和 Antigravity Hub。给人的操作步骤见[用户指南](USAGE-USER.md)，安装包见[正式发行页](https://github.com/hunya-ops/credport/releases/tag/v0.5.2)。
+本指南适用于 v0.5.3，支持 Codex 和 Antigravity Hub。给人的操作步骤见[用户指南](USAGE-USER.md)，安装包见[正式发行页](https://github.com/hunya-ops/credport/releases/tag/v0.5.3)。
 
 **先判断当前任务。** 用户只问仓库身份、Zone 或项目时，直接按[目标查询](#目标查询)处理。仅在用户要求安装或升级时修改客户端配置。查询、远端核验、写入分别确认授权范围。
 
@@ -66,7 +66,7 @@ Hub 的 `agent setup` 会在用户级 `rules/credport.md` 安装 v4 常驻规则
 - Hub 2.40.1 可自动发现配置变化，下一轮或新会话再试。首次审批需要交互界面，即使 Auto 模式也可能等待。用户可只对 `credport/resolve_target` 选择“始终允许”，在 Settings → General → MCP Tools 管理。不要用 `agy` CLI 设置替代 Hub 审批。
 - 在新会话中分别查询用户指定的已授权和未授权目标，核对实际工具记录。[验收示例](USAGE-USER.md#新会话验收)包含预期的成功和拒绝结果。若尚未执行新会话测试，明确写“客户端调用待验证”。
 
-**交付示例**　“CredPort 0.5.2 和 Hub v4 常驻规则已安装。本机 MCP 握手成功，发现 resolve_target。当前没有目标或范围授权。请先在可信终端授权目标，再用新会话查询。尚未核验远端访问。”根据实测结果填写，不照抄示例状态。
+**交付示例**　“CredPort 0.5.3 和 Hub v4 常驻规则已安装。本机 MCP 握手成功，发现 resolve_target。当前没有目标或范围授权。请先在可信终端授权目标，再用新会话查询。尚未核验远端访问。”根据实测结果填写，不照抄示例状态。
 
 ## 目标查询
 
@@ -106,6 +106,7 @@ MCP 仅提供查询与可选的只读核验。若用户另行授权执行实际�
 
 - 核对用户指定的完整仓库 URL、当前 remote 的 fetch 和 push URL。组织仓库或用户指定账号时，每条命令加 `--user 账号`。身份不明确时先确认。
 - 用 `github check` 分别核验 Git 提交身份、API 登录、仓库与 SSH 登录。命令示例见[GitHub 用户操作](USAGE-USER.md#github)。不要全局切换登录，不重复给 gh 指定仓库。
+- 首次接入或迁移 GitHub 时核对自检中的 SSH 主机记录。自定义 SSH 配置里的专用主机文件不会自动沿用。缺少记录时先[核对官方指纹](USAGE-USER.md#github)，禁止自动信任扫描结果、覆盖已有记录或关闭严格校验。
 - 修改前检查当前分支上游并安全同步，保留未提交内容。远程 Git 命令须明确 remote。提交前后核对 author、committer 和待推送内容。只在相应授权范围内提交、推送或发布。
 
 ### Cloudflare
@@ -127,6 +128,7 @@ MCP 仅提供查询与可选的只读核验。若用户另行授权执行实际�
 | `mapping` 为 `not_found`、`permission_denied` 或 `unreadable` | 当前进程无法确认映射。请同一用户在可信终端对照检查，不断言目标缺失，不建议重录 |
 | `mapping` 为 `empty` 或 `invalid` | 分别表示读到空映射或格式错误，提示用户核对。不自行替换文件 |
 | `systemd_creds` 异常 | 当前进程加解密自检未通过。Hub 终端可能看不到用户服务，不能由此推断宿主 MCP 也不可用 |
+| `github_ssh_hosts` | 按主机汇总。无 GitHub 映射或映射不可读时为 `null`。`present` 仅代表找到本地记录。其他状态会影响 `ready`，不会禁用本地匹配或 API |
 | `credential_files` 有缺项或为 `null` | 汇总数量无法定位具体目标，`null` 表示未能检查。在可信终端核对后再判断 |
 
 ## 更新已有安装

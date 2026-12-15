@@ -35,7 +35,7 @@ class GitHub:
     badge = 'GH'
     alias = 'gh-repo'
     legacy = 'github/accounts.json'
-    dependencies = ('git', 'gh', '/usr/bin/ssh', '/usr/bin/ssh-agent', '/usr/bin/ssh-add')
+    dependencies = ('git', 'gh', '/usr/bin/ssh', '/usr/bin/ssh-agent', '/usr/bin/ssh-add', '/usr/bin/ssh-keygen')
     example = {'github.com': {'alice': dict(ssh_host='github-alice', name='Alice Example',
                                              email='alice@example.com')}}
     fields = {

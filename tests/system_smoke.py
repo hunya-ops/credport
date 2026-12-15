@@ -71,6 +71,20 @@ def main():
         ephemeral = subprocess.run(['/usr/bin/openssl', 'genrsa', '2048'], capture_output=True,
                                    env=env, cwd=root, timeout=10, check=True)
         run('put', 'ssh/github.com/alice', data=ephemeral.stdout)
+        # Simulate a migrated installation with only a custom SSH file in the temporary HOME.
+        ssh_dir = Path(root) / '.ssh'
+        ssh_dir.mkdir(mode=0o700)
+        subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', ssh_dir / 'test'],
+                       env=env, check=True)
+        legacy = ssh_dir / 'custom_hosts'
+        legacy.write_text('github.com ' + (ssh_dir / 'test.pub').read_text())
+        report = json.loads(run('agent', 'doctor', '--json', status=1))
+        if report['github_ssh_hosts'] != {'not_found': 1} or not report['can_resolve'] or report['ready']:
+            sys.exit('Missing known_hosts was not diagnosed')
+        if b'known_hosts' not in run('agent', 'setup', 'antigravity', '--check'):
+            sys.exit('Missing Hub SSH warning')
+        legacy.rename(ssh_dir / 'known_hosts')
+        print('PASS  GitHub SSH preflight distinguishes a custom host file from standard known_hosts')
         run('doctor')
         report = json.loads(run('agent', 'doctor', '--json', cwd=project))
         if not report['ready'] or report['credential_files'] != {'ok': 4} or report['systemd_creds'] != 'ok':

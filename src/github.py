@@ -123,7 +123,9 @@ def verify_ssh(profile, ssh):
         raise ConfigError('SSH Host 的实际主机、用户或 IdentitiesOnly 与映射不符。')
     response = capture([*ssh, '-T', f"git@{profile['ssh_host']}"])
     if 'Host key verification failed' in response.stderr:
-        raise ConfigError('SSH 主机密钥未通过核验，请先确认目标主机指纹及 known_hosts。')
+        raise ConfigError('SSH 主机密钥未通过核验。CredPort 忽略自定义 SSH 配置，请在可信终端运行 '
+                          'credport doctor，对照官方指纹核查真实主机在 ~/.ssh/known_hosts 或系统文件中的记录。'
+                          '不要关闭严格校验或直接覆盖旧密钥。')
     greeting = re.search(r"Hi ([^!\s]+)! You've successfully authenticated", response.stdout + response.stderr)
     if not greeting or greeting.group(1).lower() != profile['user'].lower():
         raise ConfigError('SSH 实际登录账号与映射不符或认证失败，操作停止。')

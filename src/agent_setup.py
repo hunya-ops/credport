@@ -131,6 +131,10 @@ def report(client):
     result, _, _ = diagnostics.inspect_environment()
     print('本地映射  ' + diagnostics.LABELS[result['mapping']])
     print('systemd 用户凭据服务  ' + diagnostics.LABELS[result['systemd_creds']])
+    for line in diagnostics.ssh_report_lines(result):
+        print(line)
+    if diagnostics.SSH_HINT in result['hints']:
+        print(diagnostics.SSH_HINT)
     try:
         policy = mcp_access.read_policy()
     except (ConfigError, OSError):

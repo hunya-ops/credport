@@ -65,7 +65,7 @@ def main():
     options = connect.add_mutually_exclusive_group()
     options.add_argument('--dry-run', action='store_true', help='预览将变更的文件，不写入')
     options.add_argument('--check', action='store_true', help='只检查已安装的文件和 MCP 握手，不写入')
-    check = modes.add_parser('doctor', help='检查当前进程的映射读取、凭据文件权限和加解密能力')
+    check = modes.add_parser('doctor', help='检查映射读取、密文权限、加解密能力和 GitHub SSH 主机记录')
     check.add_argument('--json', action='store_true', help='只输出汇总状态，不列出账号和凭据引用')
     for mode, label in [('install', '安装规则'), ('status', '检查规则'), ('uninstall', '移除规则')]:
         rule = modes.add_parser(mode, help=label)
@@ -93,7 +93,7 @@ def main():
     secret = actions.add_parser('put', help='从隐藏提示或标准输入导入一条凭据')
     secret.add_argument('reference', help='doctor 列出的凭据引用')
     secret.add_argument('--replace', action='store_true', help='替换已存在的凭据')
-    actions.add_parser('doctor', help='检查依赖、加密能力和凭据文件，列出缺项')
+    actions.add_parser('doctor', help='检查依赖、加密能力、凭据文件和 GitHub SSH 主机记录')
     args = parser.parse_args(argv)
     if args.action == 'providers':
         return commands.discover(args)

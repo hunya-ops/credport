@@ -2,7 +2,7 @@
 
 在 Linux 服务器上按目标选择凭据。给出仓库 URL、域名或项目配置名，CredPort 就能查到该用哪个身份。Token 和 SSH 私钥由服务器加密保存，日常查询无需把密钥交给 Agent。
 
-**[用户指南](USAGE-USER.md) · [Agent 操作指南](USAGE-AI.md) · [下载 v0.5.2](https://github.com/hunya-ops/credport/releases/tag/v0.5.2) · [开发与扩展](docs/provider-design.md)**
+**[用户指南](USAGE-USER.md) · [Agent 操作指南](USAGE-AI.md) · [下载 v0.5.3](https://github.com/hunya-ops/credport/releases/tag/v0.5.3) · [开发与扩展](docs/provider-design.md)**
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
@@ -42,14 +42,14 @@
 
 在运行 Agent 的**同一 Linux 用户**下操作。需要 `/usr/bin/python3` 3.10+，加解密需要 systemd 256+ 和可用的用户凭据服务。推荐 Debian 13 或 Ubuntu 26.04。合并已有 Codex TOML 需要 Python 3.11+。GitHub 命令另需 Git、GitHub CLI 和 OpenSSH 客户端。
 
-从 [v0.5.2 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.5.2) 核对来源。以下命令下载单文件程序并校验完整性，仅安装程序。已安装旧版本请看[升级步骤](USAGE-USER.md#升级已安装的程序)。
+从 [v0.5.3 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.5.3) 核对来源。以下命令下载单文件程序并校验完整性，仅安装程序。已安装旧版本请看[升级步骤](USAGE-USER.md#升级已安装的程序)。
 
 ```bash
 (
   set -eu
   download_dir=$(mktemp -d)
   cd "$download_dir"
-  release=https://github.com/hunya-ops/credport/releases/download/v0.5.2
+  release=https://github.com/hunya-ops/credport/releases/download/v0.5.3
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/credport"
   curl -fsSLO --proto '=https' --proto-redir '=https' "$release/SHA256SUMS"
   sha256sum --check --strict SHA256SUMS
@@ -62,7 +62,7 @@
 )
 ```
 
-看到 `credport 0.5.2` 后，按需接入一个客户端。仅使用命令行和网页的用户可跳过此步。
+看到 `credport 0.5.3` 后，按需接入一个客户端。仅使用命令行和网页的用户可跳过此步。
 
 | 客户端 | 在可信终端运行 |
 | --- | --- |
@@ -70,6 +70,8 @@
 | Antigravity Hub | `~/.local/bin/credport agent setup antigravity` |
 
 加 `--dry-run` 预览变更，加 `--check` 只检查文件和本地 MCP 握手。已校验的单文件也可直接运行 `./credport agent setup codex` 或 `./credport agent setup antigravity` 完成首次安装。详见[接入模式和文件位置](USAGE-USER.md#接入模式和文件位置)。
+
+**首次使用 GitHub 或迁移后**，请在登记映射后运行 `~/.local/bin/credport doctor`。CredPort 使用标准 SSH 主机记录。若旧工具指定了独立文件，请先[核对主机指纹](USAGE-USER.md#github)。MCP 握手成功只说明查询服务可用。
 
 ## 从 Mac 管理 Linux 服务器
 

@@ -1,6 +1,6 @@
 # CredPort 用户指南
 
-[返回首页](README.md) · [给 Agent 的操作指南](USAGE-AI.md) · [下载 v0.5.2](https://github.com/hunya-ops/credport/releases/tag/v0.5.2)
+[返回首页](README.md) · [给 Agent 的操作指南](USAGE-AI.md) · [下载 v0.5.3](https://github.com/hunya-ops/credport/releases/tag/v0.5.3)
 
 第一次使用建议先跑通一个目标。例如，登记 `example.com`，只允许 Agent 查询 `app.example.com`，再用另一个子域验证拒绝行为。下面的账号、域名、仓库和 ID 都是示例，请换成自己的目标。
 
@@ -146,10 +146,13 @@ credport github resolve --repo https://github.com/alice/site
 credport github resolve --repo https://github.com/team/project --user alice
 ```
 
-首次使用 SSH 前，请对照 [GitHub 官方指纹](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)核对主机。下面的命令禁用身份认证，只在指纹一致时确认写入 `known_hosts`。随后提示认证失败属于预期。已有可信记录可跳过。
+**首次使用 SSH 或迁移后**，运行 `credport doctor`。CredPort 使用 `ssh -F /dev/null` 连接真实主机的 22 端口，忽略 `~/.ssh/config` 中自定义的 `UserKnownHostsFile`。自检按真实主机名检查 `~/.ssh/known_hosts`、`~/.ssh/known_hosts2` 及系统的 `/etc/ssh/ssh_known_hosts`、`/etc/ssh/ssh_known_hosts2`，支持哈希主机名。它只检查本地记录，不会联网或写入信任文件。
+
+请对照 [GitHub 官方指纹](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)核对主机。已有可信记录可跳过。若只有旧工具的专用文件，请在可信终端核对指纹后补齐标准记录。下面的命令禁用身份认证，只在指纹一致时确认写入 `known_hosts`。随后提示认证失败属于预期。遇到密钥变化或撤销警告请停止并查明原因，不要删除原记录或关闭严格检查。
 
 ```bash
 ssh -F /dev/null -o IdentityAgent=none -o IdentityFile=none -o PreferredAuthentications=none -o StrictHostKeyChecking=ask -T git@github.com
+credport doctor
 ```
 
 实际联网时，按需要选择命令。最后一条须在对应的本地仓库中执行，会更新远程跟踪分支。
@@ -245,6 +248,7 @@ credport export "$HOME/credport-profiles.json"
 | `setup --check` 通过但查不到目标 | 检查运行 Agent 的系统用户、客户端工具列表和 `credport mcp list`。握手成功不代表已授权 |
 | 提示目标未获授权或绑定改变 | 核对完整目标和当前身份。要更新绑定时由用户核对后执行 `grant … --replace` |
 | Hub 一直等待 | 到交互界面检查审批卡片。不要关闭沙箱或放行所有工具 |
+| MCP 可查询，但 Git 提示主机密钥未通过核验 | 在执行 Git 的用户下运行 `credport doctor`，检查[标准 SSH 主机记录](#github)。发现记录仍需通过远端 SSH 验证 |
 | Hub 先运行终端命令，称未接入 MCP | 在可信终端检查 `credport agent status antigravity` 和 `credport agent setup antigravity --check`。确认 v4 规则、Hub 项目工具列表和审批卡片，再用新会话核对调用记录。终端沙箱可能隐藏配置 |
 | 报告同名 MCP 服务冲突 | 保留原配置。核对是否指向以前的测试目录或自定义命令。确定要改用默认配置后，仅移除对应的旧服务条目再执行 setup |
 | 规则目录只读或沙箱里看不见文件 | 在相同系统用户的可信终端运行 `credport agent doctor` 对照。不要据此重录凭据或放开整个主目录 |
