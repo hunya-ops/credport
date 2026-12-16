@@ -12,7 +12,7 @@
 
 ### 共享库与客户端
 
-1. 管理员在可信终端运行 `sudo -Hu credport /usr/local/bin/credport shared ui`。远程管理先建立[SSH 隧道](README.md#从-mac-管理-linux-服务器)，隧道只做端口转发。打开管理页，进入「凭据管理」。
+1. 管理员在可信终端运行 `sudo -Hu credport /usr/local/bin/credport shared ui`，或[从 Mac 启动共享管理页](README.md#已安装系统共享版)。如果终端已显示访问码，[只转发端口](README.md#管理页已在运行)即可。打开管理页，进入「凭据管理」。
 2. **新安装**直接录入一次配置和凭据。**已有多份数据**时，先确定哪份为准。原用户可以直接用新版绝对路径 `/usr/local/bin/credport backup "$HOME/credport.cpbak"` 创建[加密备份](#加密备份与恢复)，无需更新旧程序。管理员在共享库点击「恢复备份」。同一服务的不同来源有冲突时会停止，请先核对。保留旧数据直到验收通过。
 3. 管理员打开「共享授权 → 授权」，填写以空格分隔的 Linux 用户名、服务和目标。组织仓库还需指定 GitHub 账号。默认仅允许本地身份查询。按需开启其他操作，在列表里分别核对和撤销。网页修改已有授权时先撤销再授权。管理员也可以用下面的命令完整替换。
 4. 在每个 Agent 所属用户的可信终端运行对应的接入命令。仅写入该客户端的受管规则与 MCP 配置。新接入不创建用户级程序、Hub 独立副本或第二份凭据库。
@@ -93,7 +93,7 @@ credport providers list
 
 ### 录入第一项配置
 
-在有浏览器的 Linux 本机，可以在自己的终端运行 `credport ui`。远程服务器请用[SSH 隧道](README.md#从-mac-管理-linux-服务器)。服务只监听回环地址。若端口被占用，将隧道两端的 `8743` 改成同一个空闲端口，并用 `credport ui --port 新端口` 启动。
+在 Linux 本机运行 `~/.local/bin/credport ui`。从 Mac 访问远程服务器时，用[已安装个人版的 SSH 命令](README.md#已安装或升级个人版)。如果服务器终端已显示访问码，[只转发端口](README.md#管理页已在运行)即可。服务只监听回环地址。若端口被占用，将隧道两端的 `8743` 改成同一个空闲端口，并用 `~/.local/bin/credport ui --port 新端口` 启动。
 
 1. 在浏览器打开 [http://127.0.0.1:8743](http://127.0.0.1:8743)，输入终端显示的一次性访问码。访问码只交给该页面，别发给 Agent。
 2. 选择「添加配置」，选服务，按下表填入映射，点击「保存配置」。
@@ -296,13 +296,17 @@ credport gitlab call project --profile docs
 
 使用 v0.6.0 或更高版本的程序包时，在可信终端运行 `./credport start --upgrade`，在「客户端接入」中逐个检查已用的客户端。若提示「更新接入配置」，核对文件后确认。重载运行中的服务，再次测试新会话。以下为纯命令行方式。
 
-按[下载步骤](README.md#下载安装)取得并校验新版程序。在运行到 `chmod 755 credport` 后，用以下命令替换下载脚本中的 `./credport install`。也可在已核验的源码包的 `dist/` 目录中执行。
+只升级当前 Linux 用户的程序时，从[发行页](https://github.com/hunya-ops/credport/releases)下载同一版本的 `credport` 和 `SHA256SUMS`，在下载目录执行以下命令。校验和预览通过后再继续。
 
 ```bash
-./credport upgrade --dry-run
-./credport upgrade
-~/.local/bin/credport --version
+sha256sum --check --strict SHA256SUMS && chmod 755 credport && ./credport upgrade --dry-run
 ```
+
+```bash
+./credport upgrade && ~/.local/bin/credport --version
+```
+
+升级后用 `~/.local/bin/credport ui` 打开个人管理页，或[从 Mac 通过 SSH 打开](README.md#已安装或升级个人版)。
 
 升级保留别名、规则、映射和密文。遇到未知程序、符号链接、多重硬链接或降级会停止。需要兼容命令名时，安装或升级显式加 `--aliases` 创建 `gh-repo`、`cf-domain`。已有同名程序时省略该参数，避免冲突。
 
@@ -384,6 +388,8 @@ credport export "$HOME/credport-profiles.json"
 卸载后请重启已接入的客户端，按需撤销客户端内的工具审批。清除本机数据不会撤销服务商处的 Token 或 SSH 公钥。
 
 ## 排障
+
+**SSH 提示 `credport: No such file or directory`**　先检查 SSH 登录的 Linux 用户和已安装路径。在 Mac 运行 `ssh my-server '~/.local/bin/credport --version'`，将 `my-server` 换成自己的 SSH 别名。能显示版本时，直接使用[个人管理页命令](README.md#已安装或升级个人版)。若仍提示找不到文件，请核对登录用户和安装模式。
 
 | 现象 | 怎么查 |
 | --- | --- |

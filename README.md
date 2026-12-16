@@ -9,6 +9,7 @@
 | 我想做什么 | 从这里开始 |
 | --- | --- |
 | 一次安装，让不同 Linux 用户的 Agent 共用凭据 | [系统共享模式](#系统共享模式) |
+| 已安装或升级，想从 Mac 打开管理页 | [通过 SSH 打开管理页](#从-mac-管理-linux-服务器) |
 | 把已有的独立安装切到共享库 | [备份、恢复、切换和验收](USAGE-USER.md#共享库与客户端) |
 | 为一个 Linux 用户接入 Antigravity Hub 或 Codex | [启动接入向导](#下载安装) → [配置和验证](#在新服务器上接入-agent) |
 | 自己安装，用网页管理凭据 | [下载安装](#下载安装) → [录入第一项配置](USAGE-USER.md#录入第一项配置) |
@@ -62,7 +63,7 @@ sha256sum --check --strict SHA256SUMS && chmod 755 credport && ./credport start
 
 首次运行会安装到 `~/.local/bin/credport` 并启动向导。已有旧版时，用校验过的新版执行 `./credport start --upgrade`。日常管理用 `~/.local/bin/credport ui`。只装命令行可用 `./credport install`。
 
-打开 [http://127.0.0.1:8743](http://127.0.0.1:8743)，输入当前终端显示的一次性访问码。使用远程服务器时请先[建立 SSH 隧道](#从-mac-管理-linux-服务器)。访问码和密钥只在自己的可信终端或该页面输入。
+打开 [http://127.0.0.1:8743](http://127.0.0.1:8743)，输入当前终端显示的一次性访问码。如果已在远程服务器运行 `./credport start`，保持该终端打开，在 Mac 上[只建立 SSH 隧道](#管理页已在运行)。访问码和密钥只在自己的可信终端或该页面输入。
 
 ## 在新服务器上接入 Agent
 
@@ -76,13 +77,35 @@ sha256sum --check --strict SHA256SUMS && chmod 755 credport && ./credport start
 
 ## 从 Mac 管理 Linux 服务器
 
-将 `my-server` 换成客户端所在的 SSH 用户和主机。下面假设已校验的可执行文件放在服务器的 `~/credport`。在 Mac 终端运行命令并保持连接。
+将 `my-server` 换成你的 SSH 别名或 `用户名@主机`。在 Mac 终端按下面的情况选一条命令，保持连接，打开 [http://127.0.0.1:8743](http://127.0.0.1:8743)，输入启动管理页的终端显示的一次性访问码。
+
+### 已安装或升级个人版
+
+用安装 CredPort 的 Linux 用户登录。下面的命令同时启动个人管理页和 SSH 隧道。
 
 ```bash
-ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~/credport start'
+ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~/.local/bin/credport ui'
 ```
 
-已安装时将末尾命令改为 `~/.local/bin/credport ui`。若服务已在运行，只需另开终端执行 `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server`。在 Mac 打开 [管理页](http://127.0.0.1:8743)，输入服务器终端显示的一次性访问码。不要把访问码发给 Agent 或将端口暴露到公网。[查看每种服务要填什么](USAGE-USER.md#录入第一项配置)。
+首次安装请在服务器的[下载目录](#下载安装)运行 `./credport start`。安装完成后，个人版固定使用 `~/.local/bin/credport`，无需保留下载文件。
+
+### 管理页已在运行
+
+如果服务器终端已显示一次性访问码，在 Mac 另开终端，只转发端口即可。个人库和共享库都适用。
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server
+```
+
+### 已安装系统共享版
+
+仅管理员使用下面的命令启动共享管理页。连接后确认页面显示「系统共享库」。
+
+```bash
+ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server 'sudo -Hu credport /usr/local/bin/credport shared ui'
+```
+
+不要把访问码发给 Agent 或将端口暴露到公网。[查看每种服务要填什么](USAGE-USER.md#录入第一项配置)。
 
 ## 用 MCP 查询已授权目标
 
