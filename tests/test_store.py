@@ -77,10 +77,18 @@ class StoreTest(unittest.TestCase):
                 store.validate_token(bad)
 
     def test_clean_env_and_run_child_redaction(self):
-        with mock.patch.dict(os.environ, {'GH_TOKEN': 'leak', 'CLOUDFLARE_API_TOKEN': 'cf-leak', 'KEEP_ME': '1'}):
+        with mock.patch.dict(os.environ, {
+            'GH_TOKEN': 'leak',
+            'CLOUDFLARE_API_TOKEN': 'cf-leak',
+            'SSH_AUTH_SOCK': '/tmp/leak.sock',
+            'SSH_AGENT_PID': '12345',
+            'KEEP_ME': '1',
+        }):
             env = store.clean_env()
         self.assertNotIn('GH_TOKEN', env)
         self.assertNotIn('CLOUDFLARE_API_TOKEN', env)
+        self.assertNotIn('SSH_AUTH_SOCK', env)
+        self.assertNotIn('SSH_AGENT_PID', env)
         self.assertEqual(env['KEEP_ME'], '1')
 
         out, err = io.StringIO(), io.StringIO()

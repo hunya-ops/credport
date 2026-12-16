@@ -98,7 +98,7 @@ def _doctor(argv):
     for c in cf_profiles.values():
         secrets[c['token_secret']] = store.secret_status(c['token_secret'])
 
-    tools = {t: bool(shutil.which(t)) for t in ('git', 'gh', '/usr/bin/ssh', '/usr/bin/ssh-agent', '/usr/bin/ssh-add')}
+    tools = {t: bool(shutil.which(t)) for t in ('git', 'gh', '/usr/bin/ssh', '/usr/bin/ssh-agent', '/usr/bin/ssh-add', '/usr/bin/ssh-keygen')}
     known = {a['host']: _ssh_known_hosts_ok(a['host']) for a in gh_accounts.values()}
     ready = (cfg_status == 'ok' and all(tools.values())
              and all(v == 'ok' for v in secrets.values()) and all(known.values()))

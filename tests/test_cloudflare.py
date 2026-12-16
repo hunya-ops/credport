@@ -1,6 +1,7 @@
 import io
 import json
 from pathlib import Path
+import ssl
 import sys
 import tempfile
 import unittest
@@ -86,6 +87,35 @@ class CloudflareTest(unittest.TestCase):
         self.assertEqual(store.read_token('cf-staging.token'), 'cf-tok-new')
         self.assertEqual(cloudflare.cli_cf(['rm', 'staging']), 0)
         self.assertEqual(store.secret_status('cf-staging.token'), 'missing')
+
+    def test_case_insensitive_profile_collision_and_lookup(self):
+        with self.assertRaises(store.CredPortError):
+            cloudflare.parse_profiles({
+                'Dev': {'account_id': self.acc, 'zones': {'one.example.org': 'd' * 32}},
+                'dev': {'account_id': self.acc, 'zones': {'two.example.org': 'e' * 32}},
+            })
+
+        with self.assertRaises(store.CredPortError):
+            cloudflare.cli_cf([
+                'add', 'PROD', '--account', self.acc, '--zone', 'other.org=' + 'd' * 32,
+            ])
+
+        with mock.patch('sys.stdin', io.TextIOWrapper(io.BytesIO(b'cf-tok-updated\n'))):
+            self.assertEqual(cloudflare.cli_cf(['set-token', 'PROD']), 0)
+        self.assertEqual(store.read_token('cf-prod.token'), 'cf-tok-updated')
+
+        self.assertEqual(cloudflare.cli_cf(['rm', 'PROD']), 0)
+        self.assertEqual(store.secret_status('cf-prod.token'), 'missing')
+        self.assertNotIn('prod', store.load_config()['cloudflare'])
+
+    def test_https_tls_cert_error(self):
+        conn = mock.MagicMock()
+        conn.request.side_effect = ssl.SSLCertVerificationError('cert fail')
+        with mock.patch('http.client.HTTPSConnection', return_value=conn):
+            with self.assertRaises(store.CredPortError) as ctx:
+                cloudflare.https_json('GET', '/client/v4/user/tokens/verify', 'tok')
+        self.assertIn('TLS 证书校验失败', str(ctx.exception))
+        conn.close.assert_called_once()
 
 
 if __name__ == '__main__':

@@ -11,8 +11,9 @@ import store
 @contextmanager
 def single_key_agent(key_bytes):
     with tempfile.TemporaryDirectory(prefix='credport-', dir='/tmp') as tmp:
-        sock = Path(tmp) / 'agent.sock'
-        pub = Path(tmp) / 'identity.pub'
+        tmp_dir = Path(tmp).resolve()
+        sock = tmp_dir / 'agent.sock'
+        pub = tmp_dir / 'identity.pub'
         env = store.clean_env()
         env.update(SSH_AUTH_SOCK=str(sock), SSH_ASKPASS_REQUIRE='never')
         proc = subprocess.Popen(['/usr/bin/ssh-agent', '-D', '-t', '1h', '-a', str(sock)],

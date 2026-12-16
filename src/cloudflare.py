@@ -4,6 +4,7 @@ import http.client
 import json
 from pathlib import Path
 import re
+import ssl
 import sys
 import urllib.parse
 
@@ -40,10 +41,14 @@ def secret_name(profile):
 
 
 def parse_profiles(raw):
-    domains, profiles = {}, {}
+    domains, profiles, seen_profiles = {}, {}, set()
     for name, entry in raw.items():
         if not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}', name):
             raise store.CredPortError(f'Cloudflare 配置名无效：{name}')
+        key_lower = name.lower()
+        if key_lower in seen_profiles:
+            raise store.CredPortError(f'Cloudflare 配置 {name} 重复（忽略大小写）。')
+        seen_profiles.add(key_lower)
         if not isinstance(entry, dict) or set(entry) != {'account_id', 'zones'} or not isinstance(entry['zones'], dict) or not entry['zones']:
             raise store.CredPortError(f'Cloudflare 配置 {name} 须包含 account_id 和非空 zones。')
         account_id = validate_hex32(entry['account_id'], 'account_id')
@@ -87,6 +92,8 @@ def https_json(method, path, token, body=None):
         text = raw.decode('utf-8', errors='replace').replace(token, '[REDACTED]')
     except store.CredPortError:
         raise
+    except ssl.SSLCertVerificationError:
+        raise store.CredPortError('Cloudflare API TLS 证书校验失败，请检查系统或 Python 的 CA 证书配置。') from None
     except (OSError, http.client.HTTPException):
         raise store.CredPortError('无法连接 Cloudflare API，请检查网络。') from None
     finally:
@@ -201,7 +208,8 @@ def cli_cf(argv):
             dom, zid = item.split('=', 1)
             zones[normalize_domain(dom)] = validate_hex32(zid, 'zone_id')
         cfg = store.load_config(required=False)
-        if args.profile in cfg['cloudflare']:
+        parse_profiles(cfg['cloudflare'])
+        if any(k.lower() == args.profile.lower() for k in cfg['cloudflare']):
             raise store.CredPortError(f'Cloudflare 配置 {args.profile} 已存在。')
         cfg['cloudflare'][args.profile] = {'account_id': validate_hex32(args.account, 'account_id'), 'zones': zones}
         parse_profiles(cfg['cloudflare'])
@@ -216,18 +224,20 @@ def cli_cf(argv):
             p.add_argument('--keep-secrets', action='store_true')
         args = p.parse_args(rest)
         cfg = store.load_config(required=True)
-        if args.profile not in cfg['cloudflare']:
+        parse_profiles(cfg['cloudflare'])
+        profile_key = next((k for k in cfg['cloudflare'] if k.lower() == args.profile.lower()), None)
+        if profile_key is None:
             raise store.CredPortError(f'未找到 Cloudflare 配置 {args.profile}。')
         if sub == 'rm':
-            del cfg['cloudflare'][args.profile]
+            del cfg['cloudflare'][profile_key]
             store.save_config(cfg)
             if not args.keep_secrets:
-                store.delete_secret(secret_name(args.profile))
-            print(f'已移除 Cloudflare 配置 {args.profile}。')
+                store.delete_secret(secret_name(profile_key))
+            print(f'已移除 Cloudflare 配置 {profile_key}。')
         else:
-            raw = store.read_secret_input(f'Cloudflare Token ({args.profile}，输入隐藏): ', allow_tty=True)
+            raw = store.read_secret_input(f'Cloudflare Token ({profile_key}，输入隐藏): ', allow_tty=True)
             token = store.validate_token(raw)
-            path = store.write_secret(secret_name(args.profile), token.encode('utf-8'))
+            path = store.write_secret(secret_name(profile_key), token.encode('utf-8'))
             print(f'已保存 Token 至 {path}。')
         return 0
     raise store.CredPortError(f'未知 cf 子命令：{sub}')

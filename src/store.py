@@ -181,7 +181,7 @@ def clean_env():
     for key in ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN',
                 'GH_HOST', 'GH_REPO', 'GH_DEBUG', 'DEBUG', 'WRANGLER_LOG', 'WRANGLER_LOG_SANITIZE',
                 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL',
-                'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT'):
+                'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID'):
         env.pop(key, None)
     for prefix in ('CLOUDFLARE_', 'CF_'):
         for field in ('API_TOKEN', 'API_TOKEN_FILE', 'API_KEY', 'EMAIL', 'ACCOUNT_ID', 'ZONE_ID',

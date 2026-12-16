@@ -24,6 +24,7 @@ def run(args, *, env, cwd=None, stdin_data=None, check=True):
 def main():
     if not BIN.is_file():
         raise SystemExit(f'Missing {BIN}; run python3 -I build.py first.')
+    assert BIN.read_bytes().startswith(b'#!/usr/bin/env -S python3 -I\n')
 
     with tempfile.TemporaryDirectory(prefix='credport-smoke-') as tmp:
         home = Path(tmp) / 'home'
@@ -88,6 +89,8 @@ def main():
         doc = json.loads(run(['doctor', '--json'], env=env).stdout.decode())
         assert doc['config'] == 'ok'
         assert all(v == 'ok' for v in doc['secrets'].values())
+        assert doc['known_hosts'] == {'github.com': True}
+        assert doc['tools']['/usr/bin/ssh-keygen'] is True
 
     print('system_smoke.py: OK')
 

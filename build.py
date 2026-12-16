@@ -17,7 +17,7 @@ def build(target):
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as file:
         path = Path(file.name)
         try:
-            file.write(b'#!/usr/bin/python3 -I\n')
+            file.write(b'#!/usr/bin/env -S python3 -I\n')
             with ZipFile(file, 'w') as app:
                 app.comment = f'CredPort {VERSION}'.encode('ascii')
                 for name in MODULES:
