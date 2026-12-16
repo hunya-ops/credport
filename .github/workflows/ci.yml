@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,11 +31,6 @@ jobs:
           python3 -I build.py
           cmp dist/credport "$RUNNER_TEMP/credport"
           (cd dist && sha256sum --check SHA256SUMS)
-      - name: Test installation and encrypted storage in temporary homes
-        run: |
-          sudo systemd-creds setup
-          sudo systemctl start systemd-creds.socket
-          python3 -I tests/system_smoke.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: credport-linux
@@ -44,3 +39,23 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+
+  install:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: credport-linux
+          path: dist
+      - name: Test installation and encrypted storage in temporary homes
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          chmod +x dist/credport
+          sudo systemd-creds setup
+          sudo systemctl start systemd-creds.socket
+          /usr/bin/python3 -I tests/system_smoke.py
