@@ -6,6 +6,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import http_service
 from profiles import current, hostname, parse_domains
 from runtime import ConfigError, clean_environment, forward
 from vault import read_token
@@ -88,17 +89,27 @@ def api_request(profile, method, path, data_file=None):
         return 0
 
 
+def check(profile):
+    token = read_token(profile['token_ref'])
+    result = http_service.request_json('api.cloudflare.com', '/client/v4/zones/' + profile['zone_id'],
+                                       {'Authorization': 'Bearer ' + token})
+    zone = result.get('result')
+    if (result.get('success') is not True or not isinstance(zone, dict)
+            or zone.get('id') != profile['zone_id'] or zone.get('name') != profile['root_domain']
+            or not isinstance(zone.get('account'), dict) or zone['account'].get('id') != profile['account_id']):
+        raise ConfigError('Cloudflare 域名、Zone 或账户不符。')
+    return dict(verified=True, **profile)
+
+
 def execute(args):
-    try:
-        profile = resolve(args.domain)
-        if args.action == "resolve":
-            print(json.dumps(profile, ensure_ascii=False, indent=2))
-            return 0
-        if args.action == "run":
-            return run_command(profile, args.command)
-        if args.action == 'api':
-            return api_request(profile, args.method, args.path, args.data_file)
+    profile = resolve(args.domain)
+    if args.action == 'resolve':
+        return profile
+    elif args.action == 'check':
+        return check(profile)
+    elif args.action == 'run':
+        return run_command(profile, args.command)
+    elif args.action == 'api':
+        return api_request(profile, args.method, args.path, args.data_file)
+    else:
         raise ConfigError('未知操作。请运行 credport providers describe cloudflare。')
-    except ConfigError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 1

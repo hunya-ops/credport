@@ -2,6 +2,7 @@
 import argparse
 import base64
 from contextlib import redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -18,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 import build
 import backup
 import backup_crypto as crypto
-import installer
+import files
 import profiles
 import providers
 from runtime import ConfigError
@@ -80,6 +81,25 @@ class Transfer(unittest.TestCase):
         self.values = {ref: secrets.token_hex(20).encode() for ref in profiles.references(self.doc)}
         self.cf = next(iter(self.doc['cloudflare']))
         self.archive = self.home / 'test.cpbak'
+
+    def test_v080_backup_contract(self):
+        # SHA-256 from 7ed2ef1 with synthetic tokens and a test-only zero salt and nonce.
+        def read(ref):
+            if ref.startswith('ssh/'):
+                raise vault.StorageError('not_found')
+            return b'fixture'
+
+        with patch.object(vault, 'read_secret', side_effect=read), patch.object(
+                crypto.secrets, 'token_bytes', side_effect=bytes):
+            original = backup.select(self.doc, ['github', 'cloudflare', 'gitlab'])
+            data, counts = backup.create(original, None, 'test password 123')
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         '0d3a90f7d7250fbcddc90eb93315229f37304856c1e7cf4a4177b666e52348be')
+        doc, values = backup.unpack(data, 'test password 123')
+        self.assertEqual(doc, original)
+        self.assertEqual(backup.summary(doc, values), counts)
+        self.assertIsNone(values['ssh/github.com/alice'])
+        self.assertEqual(values[self.cf], b'fixture')
 
     def test_filtered_backup_missing_slots_and_only_registered_credentials(self):
         def read(ref):
@@ -163,8 +183,8 @@ class Transfer(unittest.TestCase):
         previous = {'version':1, 'gitlab':{'original':dict(user_id=9, project_id=8)}}
         with profiles.locked():
             profiles.write(previous, profiles.CONFIG)
-            policy = self.base / 'mcp.json'
-            policy.write_bytes(b'local-only')
+            note = self.base / 'private-note'
+            note.write_bytes(b'local-only')
             with patch.object(vault, 'encrypt', return_value=b'new-host-ciphertext') as encrypt:
                 result = backup.restore(doc, credentials)
             self.assertEqual(encrypt.call_count, 2)
@@ -179,7 +199,7 @@ class Transfer(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, '已有对应凭据'):
                 backup.restore(doc, credentials)
             self.assertEqual(profiles.CONFIG.read_bytes(), before)
-            self.assertEqual(policy.read_bytes(), b'local-only')
+            self.assertEqual(note.read_bytes(), b'local-only')
 
     def test_preflight_conflict_or_symlink(self):
         doc, credentials = self.incoming()
@@ -205,7 +225,7 @@ class Transfer(unittest.TestCase):
             self.assertFalse(vault.STORE.exists())
             previous = {'version':1, 'github':self.doc['github']}
             profiles.write(previous, profiles.CONFIG)
-            original = installer.publish
+            original = files.publish
 
             def fail_mapping(path, *args, **kwargs):
                 if path == profiles.CONFIG:
@@ -213,7 +233,7 @@ class Transfer(unittest.TestCase):
                 return original(path, *args, **kwargs)
 
             with (patch.object(vault, 'encrypt', return_value=b'cipher'),
-                  patch.object(installer, 'publish', side_effect=fail_mapping), self.assertRaises(OSError)):
+                  patch.object(files, 'publish', side_effect=fail_mapping), self.assertRaises(OSError)):
                 backup.restore(doc, credentials)
             self.assertEqual(profiles.current(), previous)
             self.assertFalse(list(vault.STORE.iterdir()))

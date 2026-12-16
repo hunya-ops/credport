@@ -1,6 +1,7 @@
 """Use the same trusted definitions for argparse and offline service discovery."""
 import argparse
 import json
+import sys
 
 from providers import REGISTRY
 from runtime import ConfigError
@@ -9,19 +10,35 @@ from runtime import ConfigError
 SCHEMA = 1
 
 
+def error_text(message, status):
+    # Only inspect options belonging to CredPort, never forwarded child arguments.
+    argv = sys.argv[1:]
+    if '--' in argv:
+        argv = argv[:argv.index('--')]
+    if '--json' in argv:
+        return json.dumps(dict(error=message, status=status), ensure_ascii=False)
+    return '错误：' + message
+
+
 class Parser(argparse.ArgumentParser):
     hint = 'credport providers list'
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def error(self, message):
-        super().error(f'{message}\n查看可用参数请运行 {self.hint}')
+        # argparse diagnostics can echo an accidentally pasted secret.
+        hint = f'参数无效，请运行 {self.prog} --help 或 {self.hint}。'
+        self.exit(2, error_text(hint, 'invalid_arguments') + '\n')
 
 
 def service_parser(provider, prog):
-    parser = Parser(prog=prog, description=provider.title)
+    parser = Parser(prog=prog, description=provider.title, epilog=' '.join(provider.limits))
     parser.hint = 'credport providers describe ' + provider.id
     actions = parser.add_subparsers(dest='action', required=True)
     for name, operation in provider.operations.items():
-        sub = actions.add_parser(name, help=operation['help'], description=operation['help'])
+        sub = actions.add_parser(name, help=operation['help'], description=operation['help'],
+                                 epilog=f"{prog} {name} {operation['example']}")
         sub.hint = parser.hint
         for spec in provider.target + operation['arguments']:
             options = spec.copy()
@@ -32,7 +49,11 @@ def service_parser(provider, prog):
 
 def execute(provider, argv, prog):
     args = service_parser(provider, prog).parse_args(argv)
-    return provider.execute(args)
+    result = provider.execute(args)
+    if isinstance(result, dict):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    return result
 
 
 def add_discovery(actions):
@@ -50,7 +71,7 @@ def describe(provider):
     for name, spec in provider.operations.items():
         example = f"credport {provider.id} {name} {spec['example']}"
         operations[name] = dict(spec, example=example)
-    return dict(schema=SCHEMA, id=provider.id, title=provider.title, alias=provider.alias,
+    return dict(schema=SCHEMA, id=provider.id, title=provider.title,
                 target=provider.target, credential_types=list(provider.credentials),
                 dependencies=provider.dependencies, operations=operations, limits=provider.limits)
 
@@ -84,7 +105,7 @@ def discover(args):
     if args.json:
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return
-    print(info['title'] + ('  ·  ' + info['alias'] if info['alias'] else ''))
+    print(info['title'])
     for parameter in info['target']:
         print(format_argument(parameter))
     for text in info['limits']:

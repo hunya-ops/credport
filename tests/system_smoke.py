@@ -1,4 +1,5 @@
 """Optional Linux test. All inputs are random, stored in a temporary HOME only."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,14 @@ def transfer(app, env, password, *args):
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Test fresh install and encrypted migration with temporary data.')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--probe', action='store_true', help='Report local sandbox capabilities without a provider')
+    mode.add_argument('--from-app', type=Path, help='Use a trusted previous zipapp to write the backup')
+    args = parser.parse_args()
+    source = args.from_app
+    if source:
+        source = source.resolve(strict=True)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     with tempfile.TemporaryDirectory() as root:
         env = {'PATH': '/usr/bin:/bin', 'HOME': root, 'LANG': 'C.UTF-8'}
@@ -66,24 +75,29 @@ def main():
         run('install')
         app = Path(root) / '.local/bin/credport'
         run('doctor', status=1)
-        for client in ('codex', 'antigravity'):
-            run('agent', 'install', client, '--dry-run')
-            run('agent', 'setup', client, '--dry-run')
-            run('agent', 'setup', client)
-            run('agent', 'setup', client, '--check', cwd=project)
-            run('agent', 'status', client, cwd=project)
         listing = json.loads(run('providers', 'list', '--json', cwd=project))
         for entry in listing['providers']:
             detail = json.loads(run('providers', 'describe', entry['id'], '--json', cwd=project))
-            if 'resolve' not in detail['operations']:
+            if not {'resolve', 'check'} <= detail['operations'].keys():
                 sys.exit('Missing local target resolution')
         file = Path(root) / 'input.json'
+        if source:
+            app = source
         file.write_bytes(run('example'))
         run('import', file)
         profile = json.loads(run('github', 'resolve', '--repo', 'https://github.com/alice/site', cwd=project))
         if profile['user'] != 'alice':
             sys.exit('Unexpected GitHub identity')
         run('github', 'resolve', '--repo', 'https://github.com/team/site', cwd=project, status=1)
+        if args.probe:
+            zone = json.loads(run('cloudflare', 'resolve', '--domain', 'app.example.com', '--json', cwd=project))
+            lab = json.loads(run('gitlab', 'resolve', '--profile', 'docs', '--json', cwd=project))
+            if zone['root_domain'] != 'example.com' or lab['project_id'] != 88:
+                sys.exit('Unexpected local match')
+            report = json.loads(run('doctor', '--json', status=1))
+            print(json.dumps(dict(scope='temporary_home', resolve=['github', 'cloudflare', 'gitlab'],
+                                  systemd_creds=report['systemd_creds'], missing_tools=report['missing_tools'])))
+            return
         # A missing credential or unregistered target must never start the requested command.
         marker = project / 'unexpected'
         def check_blocked(domain):
@@ -118,27 +132,29 @@ def main():
         ssh_dir.mkdir(mode=0o700)
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', ssh_dir / 'test'],
                        env=env, check=True)
-        legacy = ssh_dir / 'custom_hosts'
-        legacy.write_text('git.example.invalid ' + (ssh_dir / 'test.pub').read_text())
-        report = json.loads(run('agent', 'doctor', '--json', status=1))
+        custom = ssh_dir / 'custom_hosts'
+        custom.write_text('git.example.invalid ' + (ssh_dir / 'test.pub').read_text())
+        exporter = app
+        app = Path(root) / '.local/bin/credport'
+        report = json.loads(run('doctor', '--json', status=1))
         if report['github_ssh_hosts'] != {'not_found': 1} or not report['can_resolve'] or report['ready']:
             sys.exit('Missing known_hosts was not diagnosed')
-        if b'known_hosts' not in run('agent', 'setup', 'antigravity', '--check'):
-            sys.exit('Missing Hub SSH warning')
-        legacy.rename(ssh_dir / 'known_hosts')
+        custom.rename(ssh_dir / 'known_hosts')
         print('PASS  GitHub SSH preflight distinguishes a custom host file from standard known_hosts')
         run('doctor')
-        report = json.loads(run('agent', 'doctor', '--json', cwd=project))
+        report = json.loads(run('doctor', '--json', cwd=project))
         if (not report['ready'] or report['credential_files'] != {'ok': 4}
                 or report['github_ssh_hosts'] != {'present': 1} or report['systemd_creds'] != 'ok'):
-            sys.exit('Unexpected agent diagnostics')
+            sys.exit('Unexpected diagnostics')
         files = list((Path(root) / '.config/credport/credentials').iterdir())
         if len(files) != 4 or any(f.stat().st_mode & 0o777 != 0o600 or value in f.read_bytes()
                                   or b'PRIVATE KEY' in f.read_bytes() for f in files):
             sys.exit('Unexpected vault contents')
         archive = Path(root) / 'transfer.cpbak'
         password = secrets.token_hex(24).encode()
-        transfer(app, env, password, 'backup', archive)
+        transfer(exporter, env, password, 'backup', archive)
+        if source:
+            print('PASS  previous build created the encrypted backup and mappings')
         if archive.stat().st_mode & 0o777 != 0o600 or any(
                 marker in archive.read_bytes() for marker in (password, value, ephemeral.stdout, gh.encode())):
             sys.exit('Unexpected backup file content or permissions')
@@ -150,7 +166,7 @@ def main():
             sys.exit('Backup check changed the destination')
         transfer(app, migrated, password, 'restore', archive)
         target = destination / '.config/credport'
-        if ((target / 'mcp.json').exists() or json.loads((target / 'profiles.json').read_bytes()) != ssh_fixture
+        if (json.loads((target / 'profiles.json').read_bytes()) != ssh_fixture
                 or any((target / 'credentials' / f.name).read_bytes() == f.read_bytes() for f in files)):
             sys.exit('Restore did not recreate host ciphertext or preserve mappings')
         # Compare all four synthetic inputs in memory without printing or persisting them.
@@ -173,93 +189,26 @@ assert all(vault.read_secret(ref) == value for ref, value in values.items())
         # Prove a stored value reaches only the intended child, without printing it.
         import hashlib
         digest = hashlib.sha256(value).hexdigest()
-        # Exercise the installed stdio server and real vault, substituting only the HTTPS endpoint.
-        run('mcp', 'grant', 'cloudflare', 'app.example.com')
-        # Use the actual protected copy registered by setup. The fixture cannot request remote verification.
-        config = Path(root) / '.gemini/config/mcp_config.json'
-        server = json.loads(config.read_text())['mcpServers']['credport']
-        requests = [
-            dict(id=1, method='initialize', params=dict(protocolVersion='2025-06-18')),
-            dict(method='notifications/initialized'),
-            *[dict(id=i, method='tools/call', params=dict(name='resolve_target',
-                   arguments=dict(service='cloudflare', target=domain)))
-              for i, domain in enumerate(['app.example.com', 'denied.example.com'], 2)],
-        ]
-        payload = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + '\n' for msg in requests)
-        call = subprocess.run([server['command'], *server['args']], input=payload.encode(), cwd=project, env=env,
-                              capture_output=True, check=True, timeout=15)
-        _, allowed, denied = map(json.loads, call.stdout.splitlines())
-        zone = json.loads(allowed['result']['content'][0]['text'])
-        if (zone['verified'] or zone['root_domain'] != 'example.com' or not denied['result']['isError']
-                or value in call.stdout or call.stderr):
-            sys.exit('Unexpected setup MCP results')
-        print('PASS  Hub setup copy, authorized local resolution and rejection of an ungranted target')
-        run('mcp', 'grant-scope', '--github', 'alice', '--cloudflare', 'example.com')
-        for service, target, key, expected in [
-            ('github', 'https://github.com/alice/new-site', 'user', 'alice'),
-            ('cloudflare', 'new.example.com', 'root_domain', 'example.com'),
-        ]:
-            requests[2]['params']['arguments'] = dict(service=service, target=target)
-            payload = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + '\n' for msg in requests[:3])
-            call = subprocess.run([server['command'], *server['args']], input=payload.encode(), cwd=project,
-                                  env=env, capture_output=True, check=True, timeout=15)
-            result = json.loads(call.stdout.splitlines()[-1])['result']
-            if result['isError'] or value in call.stdout or call.stderr:
-                sys.exit('Hub scoped resolution failed')
-            data = json.loads(result['content'][0]['text'])
-            if data.get(key) != expected or data['verified']:
-                sys.exit('Unexpected scoped identity')
-        run('mcp', 'revoke-scope', '--github', 'alice', '--cloudflare', 'example.com')
-        print('PASS  Hub resolves new repositories and subdomains within approved local scopes')
-        run('mcp', 'grant', 'cloudflare', 'app.example.com', '--verify', '--replace')
-        verify = """
-import hashlib, json, sys
-sys.path.insert(0, sys.argv[1])
-import http_service, mcp_server
-def fake_zone(host, path, headers):
-    assert host == 'api.cloudflare.com' and path == '/client/v4/zones/' + 'b' * 32
-    token = headers['Authorization'].removeprefix('Bearer ')
-    assert hashlib.sha256(token.encode()).hexdigest() == sys.argv[2]
-    return dict(success=True, result=dict(account=dict(id='a'*32), id='b'*32, name='example.com', ignored=token))
-http_service.request_json = fake_zone
-mcp_server.serve(sys.stdin.buffer, sys.stdout, True)
-"""
-        messages = [
-            dict(id=1, method='initialize', params=dict(protocolVersion='2025-11-25')),
-            dict(method='notifications/initialized'),
-            dict(id=2, method='tools/call', params=dict(name='verify_target',
-                 arguments=dict(service='cloudflare', target='app.example.com'))),
-        ]
-        request = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + '\n' for msg in messages)
-        check = subprocess.run([sys.executable, '-I', '-c', verify, app, digest], input=request.encode(),
-                               cwd=project, env=env, capture_output=True, timeout=35)
-        if check.returncode or check.stderr or value in check.stdout:
-            sys.exit('MCP credential isolation failed')
-        result = json.loads(check.stdout.splitlines()[-1])['result']
-        if result['isError'] or not json.loads(result['content'][0]['text'])['verified']:
-            sys.exit('MCP synthetic Zone verification failed')
-        print('PASS  MCP stdio with host decryption and simulated HTTPS')
         child = ("import hashlib,os,sys; "
                  "sys.exit(hashlib.sha256(os.environ['CLOUDFLARE_API_TOKEN'].encode()).hexdigest() != "
                  + repr(digest) + ")")
         run('cloudflare', 'run', '--domain', 'app.example.com', '--', '/usr/bin/python3', '-I', '-c', child,
             cwd=project)
-        print('PASS  fresh install, both clients, discovery, cross-project routing and missing credentials')
+        print('PASS  fresh install, CLI discovery, cross-project routing and missing credentials')
         print('PASS  systemd-creds, rotation, single-key agent, ciphertext permissions, child injection')
 
-        policy = run('mcp', 'list')
         run('uninstall', '--purge', '--dry-run')
         run('uninstall')
-        if app.exists() or (config.parent / 'credport-mcp.pyz').exists():
+        if app.exists():
             sys.exit('Uninstall left an executable behind')
         app = APP
         run('install')
         app = Path(root) / '.local/bin/credport'
-        if run('mcp', 'list') != policy:
-            sys.exit('Uninstall changed local grants')
+        run('upgrade', '--dry-run')
+        run('upgrade')
         run('cloudflare', 'run', '--domain', 'app.example.com', '--', '/usr/bin/python3', '-I', '-c', child,
             cwd=project)
-        print('PASS  uninstall and reinstall preserve mappings, MCP grants and usable ciphertext')
+        print('PASS  uninstall and reinstall preserve mappings and usable ciphertext')
 
 
 if __name__ == '__main__':

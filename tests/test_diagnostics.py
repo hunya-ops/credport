@@ -21,6 +21,7 @@ class Diagnostics(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.config = self.root / 'profiles.json'
+        self.config.touch(mode=0o600)
         self.store = self.root / 'credentials'
         self.config.write_text(json.dumps({'version': 1, 'gitlab': {'private_name': {
             'user_id': 22, 'project_id': 73}}}))
@@ -37,7 +38,7 @@ class Diagnostics(unittest.TestCase):
 
     def report(self, status=1):
         with contextlib.redirect_stdout(io.StringIO()) as stream:
-            self.assertEqual(diagnostics.doctor(agent=True, as_json=True), status)
+            self.assertEqual(diagnostics.doctor(as_json=True), status)
         raw = stream.getvalue()
         for marker in ('private_name', str(self.root), 'fixture'):
             self.assertNotIn(marker, raw)
@@ -51,7 +52,7 @@ class Diagnostics(unittest.TestCase):
                     profiles.current()
                 result = self.report()
                 self.assertEqual(result['mapping'], expected)
-                self.assertIn('resolve_target', ' '.join(result['hints']))
+                self.assertIn('沙箱', ' '.join(result['hints']))
                 self.assertFalse(result['can_resolve'])
                 self.assertIsNone(result['credential_files'])
                 self.assertIsNone(result['missing_tools'])
@@ -101,6 +102,14 @@ class Diagnostics(unittest.TestCase):
         with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('probe', 1)):
             self.assertEqual(diagnostics.ssh_host_status('github.com'), 'timeout')
 
+    def test_unsafe_mapping_is_not_used(self):
+        self.config.chmod(0o666)
+        self.assertFalse(self.report()['can_resolve'])
+        self.config.chmod(0o600)
+        other = self.config.rename(self.root / 'source')
+        self.config.symlink_to(other)
+        self.assertFalse(self.report()['can_resolve'])
+
     def test_no_github_does_not_check_ssh(self):
         with patch.object(diagnostics, 'ssh_host_status', side_effect=AssertionError):
             self.assertIsNone(self.report()['github_ssh_hosts'])
@@ -113,7 +122,6 @@ class Diagnostics(unittest.TestCase):
                 self.encrypt.side_effect = error
                 result = self.report()
                 self.assertTrue(result['can_resolve'])
-                self.assertNotIn('resolve_target', ' '.join(result['hints']))
                 self.assertEqual(result['systemd_creds'], expected)
                 self.assertEqual(result['credential_files'], {'not_found': 1})
 

@@ -125,13 +125,11 @@ def inspect_environment():
     ready = mapping == 'ok' and crypto == 'ok' and not missing and all(s == 'ok' for s in files.values())
     hints = []
     if mapping == 'invalid':
-        hints.append('请核对本机映射格式和服务字段。')
+        hints.append('请核对本机映射的文件类型、权限和服务字段。')
     elif mapping == 'empty':
         hints.append('已读取映射，尚无可匹配的目标。')
     elif mapping != 'ok':
         hints.append('resolve 需要读取 profiles.json。映射不可见，无法判断目标是否登记。')
-        hints.append('若已接入可信的 CredPort MCP，请优先用 resolve_target 查询本地映射。'
-                     '等待审批或遭到拒绝时停止，勿改用其他命令绕过。')
     if any(s != 'ok' for s in files.values()):
         hints.append('使用凭据需要读取对应密文，请核对目录和文件权限。')
     if crypto != 'ok':
@@ -142,7 +140,7 @@ def inspect_environment():
         ready = False
         hints.append(SSH_HINT)
     if not ready:
-        hints.append('请用同一用户在可信终端复查 credport agent doctor。若仅 Agent 失败，'
+        hints.append('请用同一用户在可信终端复查 credport doctor --json。若仅当前进程失败，'
                      '请核对沙箱和运行环境，勿据此重新导入或录入凭据。')
     report = dict(schema=1, scope='current_process', ready=ready, mapping=mapping,
                   can_resolve=mapping == 'ok', systemd_creds=crypto,
@@ -151,25 +149,21 @@ def inspect_environment():
     return report, doc, files
 
 
-def doctor(*, agent=False, as_json=False):
+def doctor(*, as_json=False):
     report, doc, files = inspect_environment()
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print('当前进程的映射检查  ' + LABELS[report['mapping']])
-        if not agent and doc is not None:
+        if doc is not None:
             print(profiles.summary(doc))
         for name in report['missing_tools'] or ():
             print('当前进程找不到工具', name)
         print('systemd-creds 随机数据加解密  ' + LABELS[report['systemd_creds']])
         for line in ssh_report_lines(report):
             print(line)
-        if agent:
-            for state, count in (report['credential_files'] or {}).items():
-                print(f'凭据文件  {LABELS[state]}  {count} 项')
-        else:
-            for ref, state in files.items():
-                print(f'凭据文件  {LABELS[state]}  {ref}')
+        for ref, state in files.items():
+            print(f'凭据文件  {LABELS[state]}  {ref}')
         for hint in report['hints']:
             print(hint)
         print('仅检查当前进程的本地环境，未核验远端身份或权限。')

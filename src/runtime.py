@@ -1,11 +1,11 @@
-"""Shared child process environment and text output handling."""
+"""Child process environment and text output handling."""
 import os
 import signal
 import subprocess
 import sys
 import threading
 
-VERSION = '0.8.0'
+VERSION = '0.9.0'
 
 
 class ConfigError(ValueError):

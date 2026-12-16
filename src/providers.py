@@ -1,7 +1,6 @@
 """Built-in services. Only this program defines commands, fields and credential types."""
 import argparse
 from copy import deepcopy
-import json
 from pathlib import Path
 import re
 
@@ -14,6 +13,8 @@ def field(label, hint, *, fixed=False, default='', multiline=False):
 
 
 def operation(help, example, *, network, may_write, subprocess, arguments=()):
+    if not may_write:
+        arguments = (*arguments, dict(name='--json', action='store_true', help='失败时也以 JSON 输出错误'))
     return dict(help=help, example=example, network=network, may_write=may_write,
                 subprocess=subprocess, arguments=arguments)
 
@@ -33,8 +34,6 @@ class GitHub:
     id = 'github'
     title = 'GitHub'
     badge = 'GH'
-    alias = 'gh-repo'
-    legacy = 'github/accounts.json'
     dependencies = ('git', 'gh', '/usr/bin/ssh', '/usr/bin/ssh-agent', '/usr/bin/ssh-add', '/usr/bin/ssh-keygen')
     example = {'github.com': {'alice': dict(ssh_host='github-alice', name='Alice Example',
                                              email='alice@example.com')}}
@@ -55,7 +54,8 @@ class GitHub:
                              network=False, may_write=False, subprocess=False),
         'check': operation('核验 Git、API 和 SSH 身份', '--repo https://github.com/alice/site',
                            network=True, may_write=False, subprocess=True,
-                           arguments=(dict(name='--account-only', action='store_true', help='跳过目标仓库核验'),)),
+                           arguments=(dict(name='--account-only', action='store_true', help='跳过目标仓库核验'),
+                                      dict(name='--only', choices=['api', 'ssh'], help='仅核验 API 或 SSH 身份，SSH 不检查仓库'))),
         'api': operation('访问目标仓库 API 或 GET /user',
                          "--repo https://github.com/alice/site GET 'repos/{owner}/{repo}'",
                          network=True, may_write=True, subprocess=True,
@@ -74,6 +74,19 @@ class GitHub:
     def execute(args):
         import github
         return github.execute(args)
+
+    @staticmethod
+    def verify(row, kind, target):
+        import github
+        profile = dict(row['values'], host=row['values']['host'].lower())
+        if target:
+            if kind != 'token':
+                raise ConfigError('SSH 只核验账号。')
+            matched = github.resolve(target, profile['user'])
+            if matched['host'] != profile['host']:
+                raise ConfigError('仓库主机与账号不符。')
+            profile = matched
+        github.check(profile, 'api' if kind == 'token' else 'ssh', account_only=not target)
 
     @staticmethod
     def validate(groups):
@@ -112,8 +125,6 @@ class Cloudflare:
     id = 'cloudflare'
     title = 'Cloudflare'
     badge = 'CF'
-    alias = 'cf-domain'
-    legacy = 'cloudflare/domains.json'
     dependencies = ()
     example = {'cloudflare/account/' + 'a' * 32 + '/dev': {
         'account_id': 'a' * 32, 'zones': {'example.com': 'b' * 32},
@@ -129,6 +140,8 @@ class Cloudflare:
     operations = {
         'resolve': operation('只查本地域名映射', '--domain app.example.com',
                              network=False, may_write=False, subprocess=False),
+        'check': operation('核验域名、Zone 和账户', '--domain app.example.com',
+                           network=True, may_write=False, subprocess=True),
         'api': operation('访问匹配的账户、Zone 或 GET /user/tokens/verify',
                          "--domain app.example.com GET '/zones/{zone_id}'",
                          network=True, may_write=True, subprocess=True,
@@ -144,6 +157,14 @@ class Cloudflare:
     def execute(args):
         import cloudflare
         return cloudflare.execute(args)
+
+    @staticmethod
+    def verify(row, kind, target):
+        import cloudflare
+        profile = cloudflare.resolve(target)
+        if profile['token_ref'] != row['key']:
+            raise ConfigError('域名与所选凭据不符。')
+        cloudflare.check(profile)
 
     @staticmethod
     def validate(groups):
@@ -187,8 +208,6 @@ class Cloudflare:
 
 class HttpProvider:
     """One profile binds one token to an identity and fixed numeric resource IDs."""
-    alias = None
-    legacy = None
     dependencies = ()
     target = (dict(name='--profile', required=True, help='已登记的配置名'),)
 
@@ -207,6 +226,8 @@ class HttpProvider:
         self.operations = {
             'resolve': operation('只查本地配置', '--profile docs',
                                  network=False, may_write=False, subprocess=False),
+            'check': operation('核验用户和资源 ID', '--profile docs',
+                               network=True, may_write=False, subprocess=True),
             'call': operation('核验用户后读取资源', choices[0] + ' --profile docs',
                               network=True, may_write=False, subprocess=True,
                               arguments=(dict(name='operation', choices=choices),)),
@@ -250,6 +271,17 @@ class HttpProvider:
     def remove(self, groups, values):
         del groups[values['profile']]
 
+    def check(self, profile, values):
+        import vault
+        token = vault.read_token(self.reference(profile, values))
+        for name in self.spec['operations']:
+            http_service.call(self.spec, name, values, token)
+
+    def verify(self, row, kind, target):
+        if target:
+            raise ConfigError('目标由所选配置指定。')
+        self.check(row['key'], {key: int(row['values'][key]) for key in self.ids})
+
     def execute(self, args):
         import profiles
         import vault
@@ -259,24 +291,24 @@ class HttpProvider:
         ref = self.reference(args.profile, values)
         if args.action == 'resolve':
             result = dict(profile=args.profile, host=self.host, token_ref=ref, **values)
+        elif args.action == 'check':
+            self.check(args.profile, values)
+            result = dict(verified=True, profile=args.profile, host=self.host, **values)
         elif args.action == 'call' and args.operation in self.spec['operations']:
             result = http_service.call(self.spec, args.operation, values, vault.read_token(ref))
         else:
             raise ConfigError('该服务不支持此操作。')
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
+        return result
 
 
 def registry(services):
-    reserved = {'credport', 'version', 'providers', 'agent', 'ui', 'install', 'upgrade', 'example', 'export',
-                'import', 'put', 'doctor', 'mcp', 'backup', 'restore', 'shared', 'start', 'uninstall'}
+    reserved = {'credport', 'version', 'providers', 'ui', 'install', 'upgrade', 'example', 'export',
+                'import', 'put', 'doctor', 'backup', 'restore', 'uninstall'}
     result = {}
     for provider in services:
-        names = (provider.id,) if provider.alias is None else (provider.id, provider.alias)
-        for name in names:
-            if not re.fullmatch('[a-z][a-z0-9_-]*', name) or name in reserved:
-                raise ValueError(f'服务名或别名无效或重复：{name}')
-            reserved.add(name)
+        if not re.fullmatch('[a-z][a-z0-9_-]*', provider.id) or provider.id in reserved:
+            raise ValueError(f'服务名无效或重复：{provider.id}')
+        reserved.add(provider.id)
         if not provider.operations or not provider.credentials or set(provider.credentials) - {'token', 'ssh_private_key'}:
             raise ValueError(f'服务操作或凭据类型无效：{provider.id}')
         result[provider.id] = provider
@@ -302,7 +334,6 @@ def load_services():
 
 
 REGISTRY, DEFINITIONS = load_services()
-ALIASES = {provider.alias: provider for provider in REGISTRY.values() if provider.alias}
 
 
 def records(doc):

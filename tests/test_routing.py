@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-import agent
+import ssh_identity
 import cloudflare
 import github
 import profiles
@@ -47,6 +47,41 @@ class Routing(unittest.TestCase):
         group['zones']['EXAMPLE.com.'] = 'c' * 32
         with self.assertRaises(runtime.ConfigError):
             profiles.parse_domains({CF['token_ref']: group})
+
+    def test_alias_cannot_select_another_account(self):
+        users = {user: dict(ssh_host='github-' + user, name=user, email=user + '@example.com')
+                 for user in ('alice', 'bob')}
+        with patch.object(github, 'current', return_value={'github': {'github.com': users}}):
+            for url in ('git@github-bob:alice/site', 'ssh://git@github-bob/alice/site'):
+                with self.assertRaises(runtime.ConfigError):
+                    github.resolve(url)
+            self.assertEqual(github.resolve('git@github-bob:team/site', 'bob')['user'], 'bob')
+
+    def test_check_uses_only_selected_credential(self):
+        with patch.object(github, 'credentials', return_value=('fake', {})) as credentials, \
+                patch.object(github, 'verify_api', return_value='alice') as api, \
+                patch.object(github, 'mapped_ssh') as ssh, patch.object(github, 'verify_ssh', return_value='alice'):
+            self.assertFalse(github.check(GH, 'ssh')['repository_checked'])
+            credentials.assert_not_called()
+            api.assert_not_called()
+            self.assertTrue(github.check(GH, 'api')['repository_checked'])
+            ssh.assert_called_once()
+            api.assert_called_once_with(GH, {}, True)
+            self.assertFalse(github.check(GH, 'api', account_only=True)['repository_checked'])
+
+    def test_cloudflare_verifies_account_zone_and_name(self):
+        profile = dict(CF, root_domain='example.com')
+        zone = dict(name='example.com', id=CF['zone_id'], account=dict(id=CF['account_id']))
+        with patch.object(cloudflare, 'read_token', return_value='fixture'), \
+                patch('http_service.request_json') as get:
+            get.return_value = dict(success=True, result=dict(zone, extra='fixture'))
+            self.assertEqual(cloudflare.check(profile), dict(verified=True, **profile))
+            get.assert_called_once_with('api.cloudflare.com', '/client/v4/zones/' + CF['zone_id'],
+                                        {'Authorization': 'Bearer fixture'})
+            for invalid in [dict(name='other.test'), dict(id='wrong'), dict(account={'id': 'other'})]:
+                get.return_value = dict(success=True, result=dict(zone, **invalid))
+                with self.assertRaises(runtime.ConfigError):
+                    cloudflare.check(profile)
 
     def test_mismatched_api_user_or_repo_stops_execution(self):
         with patch.object(github, 'credentials', return_value=('sample', {})), \
@@ -103,8 +138,8 @@ class Routing(unittest.TestCase):
 
     def test_agent_writes_only_public_key_and_cleans_up(self):
         testkey = subprocess.run(['openssl', 'genrsa', '2048'], capture_output=True, check=True).stdout
-        with patch.object(agent, 'read_secret', return_value=testkey):
-            with agent.mapped_ssh(GH) as ssh:
+        with patch.object(ssh_identity, 'read_secret', return_value=testkey):
+            with ssh_identity.mapped_ssh(GH) as ssh:
                 public = Path(ssh[ssh.index('-i') + 1])
                 self.assertTrue(public.read_text().startswith('ssh-rsa '))
                 info = subprocess.run([*ssh, '-G', 'git@github-alice'], capture_output=True, text=True, check=True)

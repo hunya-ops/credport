@@ -45,8 +45,8 @@ class Providers(unittest.TestCase):
         self.assertEqual(listing['schema'], 1)
         self.assertEqual(listing['providers'], [
             dict(id='github', capabilities=['resolve', 'check', 'api', 'git', 'run']),
-            dict(id='cloudflare', capabilities=['resolve', 'api', 'run']),
-            dict(id='gitlab', capabilities=['resolve', 'call']),
+            dict(id='cloudflare', capabilities=['resolve', 'check', 'api', 'run']),
+            dict(id='gitlab', capabilities=['resolve', 'check', 'call']),
         ])
         self.assertIn('github', self.cli('providers', 'list'))
         for service, provider in providers.REGISTRY.items():
@@ -55,7 +55,7 @@ class Providers(unittest.TestCase):
             self.assertEqual(detail['schema'], 1)
             self.assertEqual(detail['id'], service)
             self.assertEqual(list(detail['operations']), list(provider.operations))
-            self.assertIn(provider.alias or provider.title, self.cli('providers', 'describe', service))
+            self.assertIn(provider.title, self.cli('providers', 'describe', service))
             self.assertTrue(detail['target'][0]['required'])
             for key in ('network', 'may_write', 'subprocess'):
                 self.assertIs(detail['operations']['resolve'][key], False)
@@ -73,6 +73,16 @@ class Providers(unittest.TestCase):
         self.assertNotIn('invalid-private-content', self.cli('providers', 'list', '--json'))
         self.assertIn('providers list', self.cli('providers', 'describe', 'missing', '--json', status=1))
         self.assertIn('providers describe github', self.cli('github', 'resolve', status=2))
+
+    def test_json_errors_and_no_argument_echo(self):
+        for service, target in [('github', ['--repo', 'https://github.com/alice/site']),
+                                ('cloudflare', ['--domain', 'example.com']), ('gitlab', ['--profile', 'docs'])]:
+            result = self.cli(service, 'resolve', *target, '--json', status=1)
+            self.assertEqual(json.loads(result)['status'], 'not_found')
+        for args in [('put', 'reference'), ('backup', 'example.cpbak'), ('github', 'resolve')]:
+            error = self.cli(*args, '--password', 'sensitive-argument', '--json', status=2)
+            self.assertNotIn('sensitive-argument', error)
+            self.assertEqual(json.loads(error)['status'], 'invalid_arguments')
 
     def test_examples_are_accepted_by_service_parsers(self):
         for service, provider in providers.REGISTRY.items():
@@ -116,8 +126,8 @@ class Providers(unittest.TestCase):
         self.assertEqual(profiles.validate(doc), doc)
 
     def test_duplicate_reserved_and_invalid_services(self):
-        for attr, value in [('id', 'providers'), ('id', 'upgrade'), ('id', 'mcp'), ('id', 'github'), ('alias', 'gh-repo'),
-                            ('alias', 'github'), ('id', '../unknown'), ('credentials', {'bad': 'bad'})]:
+        for attr, value in [('id', 'providers'), ('id', 'upgrade'), ('id', 'github'),
+                            ('id', 'doctor'), ('id', '../unknown'), ('credentials', {'bad': 'bad'})]:
             invalid = type('Invalid', (providers.Cloudflare,), {attr: value})
             with self.subTest(attr=attr, value=value), self.assertRaises(ValueError):
                 providers.registry((providers.GitHub, invalid))

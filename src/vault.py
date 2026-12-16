@@ -2,11 +2,10 @@
 
 import hashlib
 import os
-from pathlib import Path
 import stat
 import subprocess
-import tempfile
 
+import files
 from profiles import BASE
 from runtime import ConfigError, access_status
 
@@ -41,7 +40,8 @@ def private_path(path, directory=False):
         metadata = path.lstat()
     except OSError as error:
         raise StorageError(access_status(error)) from None
-    valid_type = stat.S_ISDIR(metadata.st_mode) if directory else stat.S_ISREG(metadata.st_mode)
+    valid_type = stat.S_ISDIR(metadata.st_mode) if directory else (
+        stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1)
     if not valid_type or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
         raise StorageError('unsafe')
     if not os.access(path, os.R_OK | (os.X_OK if directory else 0)):
@@ -102,28 +102,17 @@ def store_secret(reference, secret, replace=False):
     """Verify in memory, then atomically write ciphertext only."""
     STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
     private_path(STORE, directory=True)
-    name = credential_name(reference)
-    ciphertext = encrypt(reference, secret)
-    fd, temporary = tempfile.mkstemp(prefix='.import-', dir=STORE)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(ciphertext)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if replace:
-            os.replace(temporary, STORE / name)
-        else:
-            try:
-                os.link(temporary, STORE / name)
-            except FileExistsError:
-                raise CredentialError('凭据已存在，轮换时请显式指定 --replace。') from None
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    path = STORE / credential_name(reference)
+    previous = files.existing(path)
+    if previous is not None:
+        private_path(path)
+        if not replace:
+            raise CredentialError('凭据已存在，轮换时请显式指定 --replace。')
+    files.publish(path, encrypt(reference, secret), previous)
 
 
 def validate_secret(kind, raw):
-    from agent import identity
+    from ssh_identity import identity
 
     if not 0 < len(raw) <= 65536:
         raise ConfigError('凭据必须为 1 到 65536 字节。')

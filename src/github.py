@@ -4,12 +4,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
-import sys
 import urllib.parse
 
-from agent import mapped_ssh
+from ssh_identity import mapped_ssh
 from profiles import current, parse_accounts
-from runtime import ConfigError, clean_environment, forward
+from runtime import ConfigError, clean_environment, forward, unique_object
 from vault import read_token
 
 
@@ -48,7 +47,9 @@ def repository(value, hosts, aliases):
     if (len(parts) != 2 or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9-]*', parts[0])
             or not re.fullmatch(r'[a-zA-Z0-9_.-]+', parts[1]) or parts[1] in ('.', '..')):
         raise ConfigError('仓库 URL 必须包含唯一的 owner/repo。')
-    return {'host': host, 'owner': parts[0], 'repo': parts[1], 'full_name': '/'.join(parts)}
+    if hostname != host and value.lower().startswith('https://'):
+        raise ConfigError('HTTPS 仓库请使用真实主机名。')
+    return hostname, {'host': host, 'owner': parts[0], 'repo': parts[1], 'full_name': '/'.join(parts)}
 
 
 def resolve(value, user=None):
@@ -56,12 +57,16 @@ def resolve(value, user=None):
     if 'github' not in doc:
         raise ConfigError('没有导入 GitHub 账号。')
     hosts, aliases = parse_accounts(doc['github'])
-    target = repository(value, hosts, aliases)
+    hostname, target = repository(value, hosts, aliases)
     selected = user if user is not None else target['owner']
     entry = hosts[target['host']].get(selected.lower())
     if not entry:
         raise ConfigError('仓库 owner 没有对应的已登记账号；请明确 --user，不会猜测或回退。')
+    if hostname not in (target['host'], entry['ssh_host'].lower()):
+        raise ConfigError('SSH 别名与所选账号不符。')
     return {**target, **entry,
+            'token_ref': f"github/{target['host']}/{entry['user']}",
+            'ssh_ref': f"ssh/{target['host']}/{entry['user']}",
             'ssh_url': f"git@{entry['ssh_host']}:{target['full_name']}.git"}
 
 
@@ -86,8 +91,9 @@ def credentials(profile):
     token = read_token(f"github/{profile['host']}/{profile['user']}")
     field = 'GH_TOKEN' if profile['host'] == 'github.com' or profile['host'].endswith('.ghe.com') else 'GH_ENTERPRISE_TOKEN'
     operation = env.copy()
-    operation.update({field: token, 'GH_HOST': profile['host'],
-                      'GH_REPO': f"{profile['host']}/{profile['full_name']}"})
+    operation.update({field: token, 'GH_HOST': profile['host']})
+    if 'full_name' in profile:
+        operation['GH_REPO'] = f"{profile['host']}/{profile['full_name']}"
     return token, operation
 
 
@@ -96,7 +102,7 @@ def api_json(profile, env, path):
     if response.returncode:
         raise ConfigError('GitHub API 只读核验失败，请检查网络、凭据或目标仓库权限。')
     try:
-        return json.loads(response.stdout)
+        return json.loads(response.stdout, object_pairs_hook=unique_object)
     except ValueError:
         raise ConfigError('GitHub API 核验未返回有效 JSON。') from None
 
@@ -215,9 +221,7 @@ def remote_git(profile, base, command, env):
                         '-c', 'submodule.recurse=false', *command], env)
 
 
-def run_git(profile, command, *, transport=None, resolver=None):
-    connect = transport or remote_git
-    lookup = resolver or resolve
+def run_git(profile, command):
     command = trim_command(command, 'git')
     action = command[0]
     if action not in LOCAL_GIT_COMMANDS | {'fetch', 'pull', 'push', 'clone'}:
@@ -233,7 +237,7 @@ def run_git(profile, command, *, transport=None, resolver=None):
     if action == 'clone':
         if len(command) > 2 or (len(command) == 2 and command[1].startswith('-')):
             raise ConfigError('clone 只接受可选目标目录；仓库 URL 使用外层 --repo。')
-        return connect(profile, base, ['clone', profile['ssh_url'], *command[1:]], env)
+        return remote_git(profile, base, ['clone', profile['ssh_url'], *command[1:]], env)
 
     if action in {'fetch', 'pull', 'push'}:
         if len(command) < 2 or command[1].startswith('-'):
@@ -250,14 +254,14 @@ def run_git(profile, command, *, transport=None, resolver=None):
         if response.returncode or not urls:
             raise ConfigError('remote 不存在或缺少 URL。')
         for url in urls:
-            actual = lookup(url, profile['user'])
+            actual = resolve(url, profile['user'])
             if target_key(actual) != target_key(profile):
                 raise ConfigError('remote 的实际仓库与 --repo 不一致，操作停止。')
             base.extend(['-c', f"url.{profile['ssh_url']}.insteadOf={url}"])
         routed = capture([*base, *arguments, remote], env)
         if routed.returncode or not routed.stdout.strip() or any(url != profile['ssh_url'] for url in routed.stdout.splitlines()):
             raise ConfigError('本次 Git URL 路由与映射不一致。')
-        return connect(profile, base, command, env)
+        return remote_git(profile, base, command, env)
 
     remotes = capture([*base, 'remote'], env)
     if remotes.returncode:
@@ -268,7 +272,7 @@ def run_git(profile, command, *, transport=None, resolver=None):
             response = capture([*base, 'remote', 'get-url', '--all', remote], env)
             for url in response.stdout.splitlines():
                 try:
-                    matched |= target_key(lookup(url, profile['user'])) == target_key(profile)
+                    matched |= target_key(resolve(url, profile['user'])) == target_key(profile)
                 except ConfigError:
                     continue
         if not matched:
@@ -281,30 +285,33 @@ def run_git(profile, command, *, transport=None, resolver=None):
     return code
 
 
+def check(profile, only=None, account_only=False):
+    result = dict(verified=True, host=profile['host'], user=profile['user'], repository_checked=False)
+    if only != 'ssh':
+        _, env = credentials(profile)
+        result['api_user'] = verify_api(profile, env, not account_only)
+        if not account_only:
+            result.update(repository_checked=True, full_name=profile['full_name'])
+    if only != 'api':
+        with mapped_ssh(profile) as ssh:
+            result['ssh_user'] = verify_ssh(profile, ssh)
+    if only is None:
+        verify_ident(profile, git_base(profile), git_environment())
+        result.update(git_identity_verified=True, name=profile['name'], email=profile['email'])
+    return result
+
+
 def execute(args):
-    try:
-        profile = resolve(args.repo, args.user)
-        if args.action == 'resolve':
-            print(json.dumps(profile, ensure_ascii=False, indent=2))
-            return 0
-        if args.action == 'check':
-            verify_ident(profile, git_base(profile), git_environment())
-            _, env = credentials(profile)
-            api_user = verify_api(profile, env, not args.account_only)
-            with mapped_ssh(profile) as ssh:
-                ssh_user = verify_ssh(profile, ssh)
-            print(json.dumps({'host': profile['host'], 'user': profile['user'], 'api_user': api_user,
-                              'ssh_user': ssh_user, 'repository_checked': not args.account_only,
-                              'git_identity_verified': True,
-                              'name': profile['name'], 'email': profile['email']}, ensure_ascii=False, indent=2))
-            return 0
-        if args.action == 'run':
-            return run_gh(profile, args.command)
-        if args.action == 'api':
-            return run_api(profile, args.method, args.path, args.data_file)
-        if args.action == 'git':
-            return run_git(profile, args.command)
+    profile = resolve(args.repo, args.user)
+    if args.action == 'resolve':
+        return profile
+    elif args.action == 'check':
+        return check(profile, args.only, args.account_only)
+    elif args.action == 'run':
+        return run_gh(profile, args.command)
+    elif args.action == 'api':
+        return run_api(profile, args.method, args.path, args.data_file)
+    elif args.action == 'git':
+        return run_git(profile, args.command)
+    else:
         raise ConfigError('未知操作。请运行 credport providers describe github。')
-    except ConfigError as error:
-        print(f'错误：{error}', file=sys.stderr)
-        return 1

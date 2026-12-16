@@ -1,14 +1,12 @@
 """Strict routing tables and the portable, non-secret format."""
 from contextlib import contextmanager
-import fcntl
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
 
-from runtime import ConfigError, access_status, unique_object
+import files
 import providers
+from runtime import ConfigError, access_status, unique_object
 
 
 BASE = Path.home() / '.config/credport'
@@ -21,7 +19,7 @@ class MappingAccessError(ConfigError):
         reason = {'not_found': '当前进程未找到', 'permission_denied': '当前进程没有权限读取',
                   'unreadable': '当前进程无法读取'}[self.status]
         super().__init__(f'{reason}映射文件 {CONFIG}。沙箱可能限制访问，无法判断目标是否登记。'
-                         '请用同一用户在可信终端复查 credport agent doctor，勿据此重新导入或录入凭据。')
+                         '请用同一用户在可信终端复查 credport doctor --json，勿据此重新导入或录入凭据。')
 
 
 def parse_accounts(data):
@@ -129,21 +127,12 @@ def validate(doc):
     return doc
 
 
-def legacy():
-    root = Path.home() / '.config'
-    doc = {'version': 1}
-    for key, provider in providers.REGISTRY.items():
-        if not provider.legacy:
-            continue
-        path = root / provider.legacy
-        if path.exists() or path.is_symlink():
-            doc[key] = read_json(path)
-    if len(doc) == 1:
-        raise ConfigError('没有找到可导入的旧版映射。')
-    return validate(doc)
-
-
 def current():
+    try:
+        files.check_directory(CONFIG.parent)
+        files.check_file(CONFIG)
+    except OSError as error:
+        raise MappingAccessError(error) from None
     return validate(read_json(CONFIG))
 
 
@@ -169,12 +158,8 @@ def locked():
     from vault import private_path
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
     private_path(BASE, directory=True)
-    descriptor = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    with files.locked(BASE):
         yield
-    finally:
-        os.close(descriptor)
 
 
 def summary(doc):
@@ -188,19 +173,4 @@ def serialize(doc):
 
 
 def write(doc, path, replace=False):
-    data = serialize(doc)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-            if replace:
-                temporary.replace(path)
-            else:
-                try:
-                    os.link(temporary, path)
-                except FileExistsError:
-                    raise ConfigError(f'{path} 已存在，未覆盖。') from None
-        finally:
-            temporary.unlink(missing_ok=True)
+    files.publish(path, serialize(doc), files.existing(path) if replace else None)

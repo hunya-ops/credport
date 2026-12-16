@@ -3,7 +3,6 @@ import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -14,10 +13,9 @@ from zipfile import ZipFile
 
 import backup
 import backup_crypto
-import onboarding
+import files
 import profiles
 import providers
-import session_check
 import vault
 from runtime import ConfigError
 
@@ -35,18 +33,21 @@ def assets():
 
 
 def load():
-    return profiles.current() if os.path.lexists(profiles.CONFIG) else {'version': 1}
+    try:
+        return profiles.current()
+    except profiles.MappingAccessError as error:
+        if error.status != 'not_found':
+            raise
+        return {'version': 1}
 
 
 def status(ref):
     path = vault.STORE / vault.credential_name(ref)
-    if not os.path.lexists(path):
-        return 'missing', None
     try:
         vault.private_path(vault.STORE, directory=True)
         vault.private_path(path)
-    except ConfigError:
-        return 'unsafe', None
+    except vault.StorageError as error:
+        return ('missing' if error.status == 'not_found' else 'unsafe'), None
     return 'saved', path.stat().st_mtime_ns
 
 
@@ -66,6 +67,38 @@ def snapshot(doc):
     return dict(revision=version, rows=rows, services=services)
 
 
+def selected(state, request):
+    for row in state['rows']:
+        if row['service'] == request.get('service') and row['key'] == request.get('key'):
+            return row
+    raise ConfigError('请选择已登记的配置。')
+
+
+def verify(row, request):
+    kind, target = request.get('kind'), request.get('target', '')
+    if request.get('confirm') is not True or not isinstance(target, str):
+        raise ConfigError('请确认本次联网核验。')
+    if not any(item['kind'] == kind and item['state'] == 'saved' for item in row['credentials']):
+        raise ConfigError('无法使用所选凭据。')
+    providers.REGISTRY[row['service']].verify(row, kind, target)
+    return dict(verified=True)
+
+
+def remove(doc, row, request):
+    changes = []
+    for item in row['credentials']:
+        if item['state'] == 'unsafe':
+            raise ConfigError('凭据权限异常，取消删除。')
+        if item['state'] == 'saved':
+            if request.get('delete_credentials') is not True:
+                raise ConfigError('请确认同时删除所选配置的本机密文。')
+            path = vault.STORE / vault.credential_name(item['ref'])
+            changes.append(files.Change(path, files.existing(path), None))
+    providers.change(doc, 'remove', request)
+    changes.append(files.Change(profiles.CONFIG, files.existing(profiles.CONFIG), profiles.serialize(doc)))
+    files.apply(changes)
+
+
 def update(action, request):
     if action == 'restore':
         incoming, credentials = read_backup(request)
@@ -74,6 +107,8 @@ def update(action, request):
         state = snapshot(doc)
         if request.get('revision') != state['revision']:
             raise ConfigError('配置已发生变化，请刷新列表后重试。')
+        if action == 'verify':
+            return verify(selected(state, request), request)
         if action == 'backup':
             archive, counts = backup.create(doc, request.get('services', []), request.get('password'))
             return dict(archive=archive.decode('ascii'), counts=counts)
@@ -88,16 +123,13 @@ def update(action, request):
             if saved == 'unsafe' or (saved == 'saved') != (request.get('replace') is True):
                 raise ConfigError('凭据状态异常，请检查权限或刷新列表。')
             vault.put(ref, value.encode(), replace=saved == 'saved')
-        else:
-            if action == 'legacy':
-                if state['rows']:
-                    raise ConfigError('只允许在空列表中导入本机映射。')
-                doc = profiles.legacy()
-            elif action in ('save', 'remove'):
-                providers.change(doc, action, request)
-            else:
-                raise ConfigError('不支持的操作。')
+        elif action == 'remove':
+            remove(doc, selected(state, request), request)
+        elif action == 'save':
+            providers.change(doc, action, request)
             profiles.write(doc, profiles.CONFIG, replace=True)
+        else:
+            raise ConfigError('不支持的操作。')
         return snapshot(doc)
 
 
@@ -109,12 +141,9 @@ def read_backup(request):
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port, *, guide=False, shared=False):
-        self.shared = shared
-        self.guide = guide
-        self.package = onboarding.package()
-        self.observation = session_check.Observation()
-        self.tested = None
+    daemon_threads = False
+
+    def __init__(self, port):
         super().__init__(('127.0.0.1', port), Handler)
         self.address = f'127.0.0.1:{self.server_port}'
         self.files = assets()
@@ -140,10 +169,6 @@ class Server(ThreadingHTTPServer):
                 or not secrets.compare_digest(code, self.backup_code)):
             raise ConfigError('备份确认码无效或已过期，请重新获取。')
         self.backup_code = None
-
-    def server_close(self):
-        self.observation.close()
-        super().server_close()
 
     def handle_error(self, request, client_address):
         # Never persist HTTP bodies, authentication headers or exception context.
@@ -193,7 +218,9 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get('Transfer-Encoding') or time.monotonic() >= server.deadline):
             return self.deny()
         try:
-            length = int(self.headers.get('Content-Length', '0'))
+            if len(self.headers.get_all('Content-Length', [])) != 1:
+                return self.deny()
+            length = int(self.headers['Content-Length'])
             limit = 262144
             if self.path in ('/api/backup-preview', '/api/restore'):
                 if not self.authenticated():
@@ -215,7 +242,6 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, subprocess.TimeoutExpired):
             self.respond(500, {'error': '请检查本机凭据服务、工具及文件权限。'})
 
-
     def dispatch(self, server, data):
         if self.path == '/api/login':
             if not server.code or not secrets.compare_digest(server.code, str(data.get('code', ''))):
@@ -223,11 +249,10 @@ class Handler(BaseHTTPRequestHandler):
             server.code = None
             server.session = secrets.token_urlsafe(32)
             server.deadline = time.monotonic() + IDLE
-            return self.respond(200, {'session': server.session, 'guide': server.guide, 'shared':server.shared})
+            return self.respond(200, {'session': server.session})
         if not self.authenticated():
             return self.deny()
-        if self.path != '/api/observe':
-            server.deadline = time.monotonic() + IDLE
+        server.deadline = time.monotonic() + IDLE
         if self.path == '/api/exit':
             server.closed = True
             server.session = None
@@ -242,48 +267,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, update('backup', data))
         if self.path == '/api/backup-preview':
             return self.respond(200, backup.summary(*read_backup(data)))
-        if server.shared and self.path in ('/api/shared-list', '/api/shared-change'):
-            import shared_access
-            result = shared_access.snapshot() if self.path == '/api/shared-list' else shared_access.update(data)
-            return self.respond(200, result)
-        if server.shared and self.path not in ('/api/save', '/api/remove', '/api/put', '/api/restore'):
-            return self.respond(404, {})
-        if self.path == '/api/overview':
-            return self.respond(200, onboarding.overview(load(), server.package))
-        if self.path in ('/api/connect', '/api/permissions', '/api/test', '/api/observe',
-                         '/api/environment', '/api/verify'):
-            return self.respond(200, onboarding.dispatch(server, self.path[5:], data))
-        if self.path in ('/api/save', '/api/remove', '/api/put', '/api/legacy', '/api/restore'):
-            server.observation.close()
-            server.tested = None
+        if self.path in ('/api/save', '/api/remove', '/api/put', '/api/verify', '/api/restore'):
             return self.respond(200, update(self.path[5:], data))
         self.respond(404, {})
 
 
-def serve(port, *, start=False, upgrade=False, shared=False):
+def serve(port):
     if not sys.stdout.isatty():
         raise ConfigError('请在交互终端启动管理页，避免将访问码写进日志。')
     if not 1 <= port <= 65535:
         raise ConfigError('端口范围为 1 至 65535。')
     try:
-        server = Server(port, guide=start, shared=shared)
+        server = Server(port)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             raise ConfigError(f'端口 {port} 已占用，请加 --port 指定空闲端口并同步调整 SSH 隧道。') from None
         raise
     with server:
-        if start:
-            import installer
-            from agent_setup import check_directory
-            for path in (Path.home() / '.local', Path.home() / '.local/bin'):
-                check_directory(path)
-            installer.install(Path(sys.argv[0]).resolve(), upgrade=upgrade)
-            print('请打开下方地址，按「客户端接入」指引操作。')
         print(f'http://{server.address}   一次性访问码  {server.code}')
         print('空闲 15 分钟自动退出，按 Ctrl+C 停止。')
         while not server.closed and time.monotonic() < server.deadline:
             server.handle_request()
-            with server.guard:
-                if server.observation.listener and time.monotonic() >= server.observation.deadline:
-                    server.observation.close()
     return 0

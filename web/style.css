@@ -18,7 +18,7 @@ h2{font-size:20px;margin-bottom:20px}
 button,input,textarea,select{font:inherit;color:inherit;border:1px solid #cfdbdc;border-radius:9px;padding:9px 14px;background:white;min-width:0}
 button{font-size:14px;font-weight:550;cursor:pointer;white-space:nowrap;transition:background .15s}
 button:hover{background:#eff5f4}
-button:disabled{opacity:.55;cursor:wait}
+button:disabled{opacity:.55;cursor:default}
 button.primary{background:var(--accent);border-color:transparent;color:white}
 button.primary:hover{background:#055546}
 button.danger{color:white;background:var(--red);border-color:transparent}
@@ -31,7 +31,7 @@ input:read-only:not([type=file]){color:var(--muted);background:#f5f7f7}
 label{display:block;font-size:14px;font-weight:550;margin-top:14px}
 label input,select,textarea{width:100%;font-weight:400;margin-top:6px;font-size:15px}
 textarea{resize:vertical;min-height:92px}
-.panel,dialog,.row{background:white;border:1px solid var(--line);border-radius:16px}
+.panel,dialog{background:white;border:1px solid var(--line);border-radius:16px}
 .panel,dialog{width:min(430px,100%);padding:32px;box-shadow:0 16px 48px #0a3b3a0d}
 #gate{display:grid;place-items:center;min-height:calc(90vh - 72px);padding:42px 0}
 #ended{margin:12vh auto}
@@ -41,93 +41,67 @@ textarea{resize:vertical;min-height:92px}
 #gate input,#gate button{width:100%;padding:12px}
 #gate p.muted{text-align:center;font-size:13px;margin-top:20px}
 .muted,small{display:block;color:var(--muted);font-size:14px;overflow-wrap:anywhere}
-.error,#notice{margin:12px 0;color:var(--red);font-size:14px}
+.error{margin:12px 0;color:var(--red);font-size:14px}
 #desk{padding:44px 0 76px}
-.heading{margin-bottom:26px}
 .tools{margin-bottom:22px;flex-wrap:wrap}
-nav{gap:5px;flex-wrap:wrap}
+.library{padding:0;width:100%;overflow:hidden}
+.filters{padding:17px 22px;gap:12px;flex-wrap:wrap}
+.search{flex:1;justify-content:flex-end}
+#refresh{display:grid;place-items:center;height:42px;padding:0 12px}
+nav{gap:4px;flex-wrap:wrap}
 nav button{background:transparent;border-color:transparent;padding:7px 11px;color:var(--muted)}
 nav button[aria-pressed=true]{color:#064d40;background:#dcefe8}
-nav span{margin-left:7px;font-size:12px;opacity:.8}
-#search{width:215px}
-#rows{display:grid;gap:12px}
-.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,.85fr) auto;align-items:center;gap:30px;padding:20px 22px;box-shadow:0 2px 4px #13222403}
+nav span{margin-left:7px;font-size:12px;font-variant-numeric:tabular-nums}
+#search{width:230px}
+#notice,#result{margin:0;padding:12px 22px;font-size:14px;background:#fff2ef}
+#result{background:var(--mint);color:#064d40}
+.row,.empty{border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,.96fr) 120px;align-items:center;gap:28px;padding:20px 24px}
+.row>.small{justify-content:flex-end}
 .account{gap:14px;overflow-wrap:anywhere}
 .account strong{font-size:17px}
 .badge{font-weight:700;font-size:15px;flex-shrink:0}
 .github{background:#e9edf3;color:#212d40}
 .cloudflare{background:#fff1dd;color:#a44b07}
-.credential{font-size:14px;gap:10px;justify-content:space-between}
-.credential>span:first-child{min-width:80px;flex:1}
+.gitlab{background:#ffebea;color:#af3b23}
+.credential{font-size:14px;gap:8px;justify-content:space-between}
+.credential>span:first-child{flex:1}
+.credential-actions{display:flex;justify-content:flex-end;width:92px}
 .status{font-size:13px;display:flex;gap:6px;align-items:center;color:#966217}
 .saved{color:#087154}
 .unsafe{color:var(--red)}
 .empty{text-align:center;padding:64px 16px}
-.empty p{margin:0 0 16px}
 dialog{color:var(--ink);max-height:90vh;max-width:94vw;width:480px}
 dialog::backdrop{background:#0f242b66}
 .actions{justify-content:flex-end;gap:10px;margin-top:24px}
 #fields p{overflow-wrap:anywhere}
 #fields .muted{margin-top:8px}
-#transferResult{background:var(--mint);color:#064d40;padding:12px 16px;border-radius:10px;margin-bottom:20px;font-size:14px}
 #fields .totals{margin:0;text-align:right;font-weight:400}
 #fields .code{display:flex;gap:10px;align-items:baseline;margin-top:6px}
 #fields .code input{flex:1}
-@media(max-width:820px){
+.service-option,.service-option label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.service-option{border-bottom:1px solid var(--line);padding:12px 0}
+.service-option label{margin:0;cursor:pointer;font-size:15px;flex:1}
+.service-option input{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+@media(max-width:860px){
 .row{grid-template-columns:minmax(0,1fr) auto;gap:16px;padding:17px}
 .credentials{grid-area:2/1/3/3;border-top:1px solid var(--line);padding-top:9px}
 #desk{padding-top:25px}
+.filters{padding:14px}
+.search{flex-basis:100%}
+#search{flex:1}
 }
 @media(max-width:540px){
-.panel,dialog{padding:22px}
+#login,dialog{padding:22px}
 header .wrap{min-height:64px}
 h1{font-size:24px}
 .brand{font-size:20px}
 .tools>.small{width:100%;flex-wrap:wrap;gap:8px}
 .tools>.small button{flex:auto;padding:9px 8px}
-#search{flex:1}
 .row{display:block}
 .credentials{margin-top:15px}
-.row>.small{justify-content:flex-end;margin-top:8px}
+.row>.small{margin-top:8px}
 nav button{padding:6px}
-}
-
-.empty{width:100%;box-shadow:none}
-
-#pages button{font-size:16px;padding:9px 15px}
-#pages button[aria-pressed=true]{background:var(--ink);color:white}
-.next,.controls,#choices,#trial form,.permission,.permission label{display:flex;align-items:center;gap:12px}
-.next{margin-top:22px;font-size:14px;color:var(--muted);flex-wrap:wrap}
-.guide,.steps{display:grid;align-items:start;gap:18px;min-width:0}
-.guide{margin-top:22px;grid-template-columns:minmax(0,1fr) minmax(258px,.42fr)}
-.step{min-width:0;padding:24px;border:1px solid var(--line);border-radius:16px;background:white;overflow-wrap:anywhere}
-.step h2{display:flex;align-items:center;gap:10px;font-size:18px;margin-bottom:14px}
-.step h2 span{display:grid;place-items:center;border-radius:50%;width:27px;height:27px;font-size:14px;color:var(--accent);background:var(--mint)}
-.step p+p,#install,.controls,#trial form,#outcome:not(:empty),#install button,#health button{margin-top:14px}
-.choice{flex:1;text-align:left;white-space:normal;padding:14px 16px;font-size:16px}
-.choice small{font-size:13px;font-weight:400}
-.choice[aria-pressed=true]{border-color:var(--accent);background:#f0faf6;box-shadow:inset 0 0 0 1px var(--accent);color:var(--accent)}
-.permission,.check{border-bottom:1px solid var(--line);padding:14px 0}
-.permission>div,.permission label{flex:1;min-width:0}
-.permission label{margin:0;cursor:pointer;font-size:15px}
-.permission input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--accent);flex:none;cursor:pointer}
-.permission p,.check p{font-size:13px;font-weight:400}
-.permission+.muted,#outcome .muted,#fields p+p{margin-top:10px}
-.controls,.permission,#trial form{flex-wrap:wrap}
-#trial select{width:auto;margin:0}
-#trial input{flex:1;min-width:min(190px,100%)}
-#outcome:not(:empty){border-top:1px solid var(--line);padding-top:16px}
-#outcome .status{margin:6px 0}
-.prompt{background:#f0f5f4;padding:12px 16px;border-radius:10px;user-select:all}
-#health{font-size:14px}
-#health a{color:var(--accent)}
-button:disabled{cursor:default}
-@media(max-width:820px){.guide{grid-template-columns:1fr}.step{padding:18px}}
-@media(max-width:540px){
-#pages button{font-size:14px;padding:7px}
-#search,#trial input,#trial select{width:100%;flex:auto}
-#choices{align-items:stretch;gap:8px}
-.choice{padding:10px;font-size:14px}
-.permission>div{flex-basis:100%}
-.next{align-items:start}
+.credential{flex-wrap:wrap}
+.credential-actions{width:auto}
 }

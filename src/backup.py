@@ -3,9 +3,8 @@ import base64
 import json
 import os
 
-import agent_setup
 import backup_crypto
-import installer
+import files
 import profiles
 import providers
 from runtime import ConfigError, unique_object
@@ -102,7 +101,7 @@ def merge(current, incoming):
 
 def restore(doc, credentials):
     """Caller holds profiles.locked(). Preflight and verify every host ciphertext before publication."""
-    before = installer.existing(profiles.CONFIG)
+    before = files.existing(profiles.CONFIG)
     if before is not None:
         vault.private_path(profiles.CONFIG)
         try:
@@ -122,22 +121,12 @@ def restore(doc, credentials):
             service = next(row['service'] for row in providers.records(doc) if ref in row['refs'].values())
             raise ConfigError(f'{providers.REGISTRY[service].title} 已有对应凭据文件，已停止恢复，未覆盖。')
 
-    changes = [agent_setup.Change(paths[ref], None, vault.encrypt(ref, value))
+    changes = [files.Change(paths[ref], None, vault.encrypt(ref, value))
                for ref, value in credentials.items() if value is not None]
-    changes.append(agent_setup.Change(profiles.CONFIG, before, mapping))
+    changes.append(files.Change(profiles.CONFIG, before, mapping))
     vault.STORE.mkdir(mode=0o700, exist_ok=True)
     vault.private_path(vault.STORE, directory=True)
-    written = []
-    try:
-        for change in changes:
-            if change.needed:
-                installer.publish(change.path, change.after, change.before, mode=change.mode)
-                written.append(change)
-            if installer.existing(change.path) != change.after:
-                raise ConfigError('恢复过程中目标文件已变化，请检查。')
-    except (Exception, KeyboardInterrupt):
-        agent_setup.rollback(written)
-        raise
+    files.apply(changes)
     return merged
 
 
@@ -147,7 +136,7 @@ def run(args, password):
             raise ConfigError('备份文件已存在，请指定新路径。')
         with profiles.locked():
             archive, counts = create(profiles.current(), args.service, password)
-        installer.publish(args.path, archive, None, mode=0o600)
+        files.publish(args.path, archive)
         print('已生成加密备份。请将文件与密码分开保管。')
     else:
         if not args.path.is_file():
@@ -161,7 +150,7 @@ def run(args, password):
         else:
             with profiles.locked():
                 restore(doc, credentials)
-            print('已恢复并核验本机密文。请运行 credport doctor，另行核对 MCP 授权。')
+            print('已恢复并核验本机密文。请运行 credport doctor。')
     for key, count in counts.items():
         print(f"{providers.REGISTRY[key].title}  配置 {count['entries']}  凭据 {count['saved']}  "
               f"备份未包含的凭据 {count['missing']}")

@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import subprocess
 import sys
 import tempfile
 import threading
@@ -12,22 +11,13 @@ import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import build
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import console
-import mcp_access
 import profiles
 import vault
 
 
 class Console(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        cls.app = Path(temp.name) / 'credport'
-        build.build(cls.app)
-
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
@@ -38,13 +28,11 @@ class Console(unittest.TestCase):
         self.addCleanup(os.umask, os.umask(0o077))
         directory = self.home / '.config/credport'
         for mod, name, value in ((vault, 'BASE', directory), (vault, 'STORE', directory / 'credentials'),
-                                 (mcp_access, 'POLICY', directory / 'mcp.json'),
                                  (profiles, 'BASE', directory), (profiles, 'CONFIG', directory / 'profiles.json')):
             swap = patch.object(mod, name, value)
             swap.start()
             self.addCleanup(swap.stop)
         self.server = console.Server(0)
-        self.server.package = self.app.read_bytes()
         self.addCleanup(self.server.server_close)
         thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
@@ -73,7 +61,7 @@ class Console(unittest.TestCase):
     def test_authentication(self):
         code = self.server.code
         self.request('list', expected=403)
-        for action in ('overview', 'connect', 'permissions', 'test', 'observe', 'environment', 'verify',
+        for action in ('save', 'put', 'remove', 'verify',
                        'backup-code', 'backup', 'backup-preview', 'restore'):
             self.request(action, expected=403)
         self.request('login', {'code': code}, expected=403, Origin='https://example.com')
@@ -89,28 +77,6 @@ class Console(unittest.TestCase):
         self.login()
         self.server.deadline = time.monotonic() - 1
         self.request('list', expected=403)
-
-    def test_shared_admin_is_separate_and_checks_revisions(self):
-        self.request('shared-list', expected=403)
-        self.register()
-        self.request('shared-list', expected=404)
-        self.request('shared-change', expected=404)
-        self.server.shared = True
-        self.request('connect', expected=404)
-        self.request('permissions', expected=404)
-        initial = self.request('shared-list')
-        change = dict(mode='grant', agents=['fixture'], service='github', target=self.repo,
-                      allow=['git-read'], revision=initial['revision'])
-        with patch('shared_access.pwd') as pwd:
-            pwd.getpwnam.return_value.pw_uid = 61220
-            pwd.getpwuid.return_value.pw_name = 'fixture'
-            self.request('shared-change', dict(change, allow=['run']), expected=400)
-            current = self.request('shared-change', change)
-            self.assertEqual(current['grants'][0]['allow'], ['git-read'])
-            self.request('shared-change', dict(change, mode='revoke'), expected=400)
-            removed = self.request('shared-change', dict(change, mode='revoke', revision=current['revision']))
-            self.assertEqual(removed['grants'], [])
-        self.assertFalse(mcp_access.POLICY.exists())
 
     def test_metadata_and_conflicts(self):
         create = dict(revision=self.login(), service='github', values=self.alice)
@@ -216,168 +182,47 @@ class Console(unittest.TestCase):
             ref = restored['state']['rows'][0]['credentials'][0]['ref']
             encrypt.assert_called_once_with(ref, value)
             self.assertEqual((vault.STORE / vault.credential_name(ref)).read_bytes(), b'ciphertext')
-            self.assertFalse(mcp_access.POLICY.exists())
             self.assertEqual(self.request('list'), restored['state'])
 
-    def client(self, name):
-        info = next(c for c in self.request('overview')['clients'] if c['id'] == name)
-        self.assertNotIn('error', info)
-        return dict(client=name, preview=info['preview'])
+    def saved(self, service, values):
+        state = self.request('save', dict(revision=self.login(), service=service, values=values))
+        ref = state['rows'][0]['credentials'][0]['ref']
+        with patch.object(vault, 'encrypt', return_value=b'ciphertext'):
+            saved = self.request('put', dict(revision=state['revision'], ref=ref, value='fixture'))
+        return dict(service=service, revision=saved['revision'], key=saved['rows'][0]['key'], kind='token')
 
-    def permissions(self, *changes, expected=200):
-        revision = self.request('overview')['policy']['revision']
-        self.request('permissions', dict(changes=changes, revision=revision), expected=expected)
+    def test_verify_requires_confirmation_matching_revision_and_credential(self):
+        row = self.saved('github', self.alice)
+        request = dict(row, confirm=True, target='https://github.com/team/site')
+        with patch('github.check') as check:
+            for bad in [dict(confirm=False), dict(revision='stale'), dict(key='other'),
+                        dict(kind='ssh_private_key'), dict(target='https://bad.invalid/team/site')]:
+                self.request('verify', dict(request, **bad), expected=400)
+            check.assert_not_called()
+            self.assertEqual(self.request('verify', request), {'verified': True})
+            self.assertEqual(check.call_args.args[0]['full_name'], 'team/site')
+            self.assertFalse(check.call_args.kwargs['account_only'])
+            self.request('verify', dict(row, confirm=True))
+            self.assertTrue(check.call_args.kwargs['account_only'])
 
-    def register(self):
-        self.request('save', dict(revision=self.login(), service='github', values=self.alice))
-        self.scope = dict(kind='scope', service='github', name='alice', action='grant')
-        self.repo = 'https://github.com/alice/site'
+    def test_zone_verification_is_bound_to_selected_group(self):
+        values = dict(account='a'*32, purpose='dev', zones='example.com ' + 'b'*32)
+        request = dict(self.saved('cloudflare', values), confirm=True)
+        with patch('cloudflare.check') as check:
+            self.request('verify', dict(request, target='other.example'), expected=400)
+            check.assert_not_called()
+            self.request('verify', dict(request, target='example.com'))
+            self.assertEqual(check.call_args.args[0]['zone_id'], 'b'*32)
 
-    def external_lookup(self, client, target):
-        if client == 'codex':
-            command = [self.home / '.local/bin/credport', 'mcp', 'serve']
-        else:
-            command = ['/usr/bin/python3', '-I', self.home / '.gemini/config/credport-mcp.pyz', 'mcp', 'serve']
-        messages = [dict(id=1, method='initialize', params=dict(protocolVersion='2025-06-18')),
-                    dict(method='notifications/initialized'),
-                    dict(id=2, method='tools/call', params=dict(name='resolve_target',
-                         arguments=dict(service='github', target=target)))]
-        data = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + chr(10) for msg in messages)
-        result = subprocess.run(command, input=data, text=True, cwd=self.home, capture_output=True,
-                                timeout=10, check=True)
-        return json.loads(result.stdout.splitlines()[-1])['result']
-
-    def test_onboard_both_clients_and_distinguish_a_real_lookup(self):
-        self.register()
-        for client in ('codex', 'antigravity'):
-            self.request('connect', self.client(client))
-        args = dict(self.client('antigravity'), service='github', target=self.repo)
-        self.assertIn('未获授权', self.request('test', args, expected=400)['error'])
-        self.permissions(self.scope)
-        response = self.request('test', args)
-        self.assertEqual(response['result']['user'], 'alice')
-        self.assertFalse(response['result']['verified'])
-        self.assertTrue(response['watching'])
-        self.assertEqual(self.request('observe')['status'], 'waiting')
-        self.external_lookup('codex', self.repo)
-        self.external_lookup('antigravity', self.repo + '-other')
-        self.assertEqual(self.request('observe')['status'], 'waiting')
-        self.external_lookup('antigravity', self.repo)
-        self.assertEqual(self.request('observe')['status'], 'observed')
-        self.assertFalse(list(profiles.BASE.glob('.check-*')))
-        args.update(self.client('codex'))
-        self.request('test', args)
-        self.server.observation.deadline = 0
-        self.assertEqual(self.request('observe')['status'], 'expired')
-        self.permissions(dict(self.scope, action='revoke'))
-        self.assertTrue(self.external_lookup('codex', self.repo)['isError'])
-
-    def test_cli_local_probe_fails_without_grant_and_is_not_external(self):
-        self.register()
-        self.request('connect', self.client('codex'))
-        command = [self.app, 'agent', 'setup', 'codex', '--check', '--service', 'github', '--target', self.repo]
-        def probe():
-            return subprocess.run(command, cwd=self.home, capture_output=True, timeout=10).returncode
-        self.assertEqual(probe(), 1)
-        self.permissions(self.scope)
-        self.request('test', dict(self.client('codex'), service='github', target=self.repo))
-        self.assertEqual(probe(), 0)
-        self.assertEqual(self.request('observe')['status'], 'waiting')
-
-    def test_previews_are_required_and_conflicts_do_not_leak_config(self):
-        self.register()
-        args = self.client('antigravity')
-        directory = self.home / '.gemini/config'
-        directory.mkdir(parents=True)
-        path = directory / 'mcp_config.json'
-        path.write_text('{"other":"private-marker"}')
-        self.request('connect', args, expected=400)
-        self.request('connect', dict(client='antigravity'), expected=400)
-        self.assertFalse((directory / 'credport-mcp.pyz').exists())
-        path.write_text('{"mcpServers":{"credport":{"command":"private-marker"}}}')
-        self.assertNotIn('private-marker', str(self.request('overview')))
-        self.assertNotIn('private-marker', str(self.request('connect', args, expected=400)))
-        self.assertIn('private-marker', path.read_text())
-
-    def test_permissions_are_atomic_stale_safe_and_preserve_exclusions(self):
-        self.register()
-        revision = self.request('overview')['policy']['revision']
-        self.permissions(self.scope, dict(self.scope, name='other'), expected=400)
-        self.permissions(dict(self.scope, verify=True), expected=400)
-        self.assertFalse(mcp_access.POLICY.exists())
-        self.permissions(self.scope)
-        self.request('permissions', dict(revision=revision, changes=[self.scope]), expected=400)
-        target = dict(kind='target', service='github', name=self.repo, action='revoke')
-        self.permissions(target)
-        self.permissions(dict(self.scope, action='revoke'))
-        self.permissions(self.scope)
-        self.assertEqual(self.request('overview')['policy']['excluded'][0]['name'], self.repo)
-        with self.assertRaises(mcp_access.Denied):
-            mcp_access.query('github', self.repo, remote=False)
-        self.permissions(dict(target, action='grant', user='alice'))
-        self.assertFalse(self.request('overview')['policy']['excluded'])
-        self.assertFalse(mcp_access.read_policy().grants['github', self.repo]['verify'])
-        current = self.request('list')
-        self.request('save', dict(revision=current['revision'], service='github', key=current['rows'][0]['key'],
-                                  values=dict(self.alice, name='Alice New')))
-        self.assertTrue(all(i['changed'] for i in self.request('overview')['policy']['items']))
-        self.permissions(self.scope, expected=400)
-        self.permissions(dict(self.scope, action='replace'))
-        with self.assertRaises(mcp_access.Denied):
-            mcp_access.query('github', self.repo, remote=False)
-
-    def test_zones_and_gitlab_local_only(self):
-        saved = self.request('save', dict(revision=self.login(), service='cloudflare', values={
-            'account':'a'*32, 'purpose':'dev', 'zones':'example.com ' + 'b'*32}))
-        self.request('save', dict(revision=saved['revision'], service='gitlab',
-                                  values=dict(profile='docs', user_id='12', project_id='34')))
-        self.request('connect', self.client('antigravity'))
-        args = self.client('antigravity')
-        self.permissions(dict(kind='scope', service='cloudflare', name='example.com', action='grant'),
-                         dict(kind='target', service='gitlab', name='docs', action='grant'))
-        for service, target in [('cloudflare', 'new.example.com'), ('gitlab', 'docs')]:
-            answer = self.request('test', dict(args, service=service, target=target))
-            self.assertEqual(answer['result']['target'], target)
-            self.assertFalse(answer['result']['verified'])
-
-    def test_explicit_verification_for_tested_target_only(self):
-        self.register()
-        self.request('connect', self.client('codex'))
-        self.permissions(self.scope)
-        args = dict(self.client('codex'), service='github', target=self.repo)
-        verify = dict(args, mode='api', confirm=True)
-        with patch.object(mcp_access, 'verify') as call:
-            self.request('verify', verify, expected=400)
-            self.request('test', args)
-            self.request('verify', dict(verify, confirm=False), expected=400)
-            self.request('verify', dict(verify, target=self.repo + 'new'), expected=400)
-            self.request('verify', dict(verify, mode='other'), expected=400)
-            call.assert_not_called()
-            self.assertTrue(self.request('verify', verify)['verified'])
+    def test_remove_saved_credential_requires_explicit_confirmation(self):
+        row = self.saved('gitlab', dict(profile='docs', user_id='42', project_id='88'))
+        with patch('http_service.call') as call, patch.object(vault, 'read_token', return_value='fixture'):
+            self.assertEqual(self.request('verify', dict(row, confirm=True)), {'verified': True})
             call.assert_called_once()
-        self.assertFalse(mcp_access.read_policy().grants)
-        self.permissions(dict(self.scope, action='revoke'))
-        self.request('verify', verify, expected=400)
-
-    def test_ssh_needs_local_trust_and_verification_expires_on_policy_change(self):
-        self.register()
-        self.request('connect', self.client('antigravity'))
-        self.permissions(self.scope)
-        args = dict(self.client('antigravity'), service='github', target=self.repo)
-        self.request('test', args)
-        verify = dict(args, mode='ssh', confirm=True)
-        with (patch('diagnostics.ssh_host_status', return_value='not_found') as trust,
-              patch('github.mapped_ssh') as ssh, patch('github.verify_ssh') as login):
-            self.assertIn('known_hosts', self.request('verify', verify, expected=400)['error'])
-            ssh.assert_not_called()
-            trust.return_value = 'present'
-            self.assertTrue(self.request('verify', verify)['verified'])
-            login.assert_called_once()
-            policy = mcp_access.read_policy()
-            policy.excluded.add(('github', self.repo + '-other'))
-            mcp_access.save(policy)
-            self.request('verify', verify, expected=400)
-            ssh.assert_called_once()
+        self.request('remove', row, expected=400)
+        self.assertEqual(len(list(vault.STORE.iterdir())), 1)
+        self.assertEqual(self.request('remove', dict(row, delete_credentials=True))['rows'], [])
+        self.assertFalse(list(vault.STORE.iterdir()))
 
     def test_assets(self):
         for name in ('/', '/app.js', '/style.css', '/profiles.json'):
