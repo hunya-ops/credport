@@ -1,317 +1,473 @@
-"""Select a registered GitHub identity for one explicit repository."""
+"""GitHub multi-account routing for git and gh."""
+import argparse
 import json
-from pathlib import Path
 import re
 import shlex
 import subprocess
 import urllib.parse
 
-from ssh_identity import mapped_ssh
-from profiles import current, parse_accounts
-from runtime import ConfigError, clean_environment, forward, unique_object
-from vault import read_token
+import ssh
+import store
+
+CLONE_VAL_FLAGS = {
+    '-b', '--branch', '-o', '--origin', '--depth', '-j', '--jobs', '-c', '--config',
+    '--reference', '--reference-if-able', '--filter', '--separate-git-dir',
+    '--template', '-u', '--upload-pack', '--server-option', '--recurse-submodules',
+    '--shallow-since', '--shallow-exclude', '--bundle-uri',
+}
+REMOTE_VAL_FLAGS = {
+    '-o', '--push-option', '--upload-pack', '--receive-pack', '--exec', '--depth',
+    '--shallow-since', '--shallow-exclude', '--negotiation-tip', '--server-option',
+    '-j', '--jobs', '--filter', '--refmap', '--repo',
+}
+GH_API_VAL_FLAGS = {
+    '-X', '--method', '-H', '--header', '-f', '-F', '--field', '--raw-field',
+    '--input', '-q', '--jq', '-t', '--template', '--cache', '--hostname',
+}
+GH_BUILTINS = {'add', 'rm', 'set-token', 'set-ssh', 'resolve', 'check'}
 
 
-CONTEXT_COMMANDS = {'pr', 'issue', 'release', 'run', 'workflow', 'variable', 'secret', 'cache'}
-LOCAL_GIT_COMMANDS = {'status', 'diff', 'add', 'commit', 'log', 'show', 'var', 'ls-files'}
+def account_key(host, user):
+    return user if host == 'github.com' else f'{host}/{user}'
 
 
-def repository(value, hosts, aliases):
+def secret_name(host, user, kind):
+    return f'gh-{user}.{kind}' if host == 'github.com' else f'gh-{host}-{user}.{kind}'
+
+
+def _validate_account(host, user, name, email):
+    if not isinstance(host, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]*', host):
+        raise store.CredPortError('GitHub 主机名无效。')
+    if not isinstance(user, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9-]*', user):
+        raise store.CredPortError('GitHub 账号名无效。')
+    if not isinstance(name, str) or not name.strip() or not name.isprintable() or any(c in name for c in '<>\r\n\0'):
+        raise store.CredPortError('提交姓名无效。')
+    if not isinstance(email, str) or not email.isprintable() or not re.fullmatch(r'[^\s<>@]+@[^\s<>@]+', email):
+        raise store.CredPortError('提交邮箱无效。')
+
+
+def parse_accounts(raw):
+    accounts = {}
+    for key, entry in raw.items():
+        if not isinstance(entry, dict) or not {'name', 'email'}.issubset(entry) or (set(entry) - {'host', 'name', 'email'}):
+            raise store.CredPortError(f'GitHub 账号 {key} 字段无效。')
+        if '/' in key:
+            host_part, user = key.split('/', 1)
+            host = entry.get('host', host_part)
+            if host.lower() != host_part.lower():
+                raise store.CredPortError(f'GitHub 账号 {key} 的 host 不一致。')
+        else:
+            user = key
+            host = entry.get('host', 'github.com')
+        _validate_account(host, user, entry['name'], entry['email'])
+        idx = (host.lower(), user.lower())
+        if idx in accounts:
+            raise store.CredPortError(f'GitHub 账号 {host}/{user} 重复。')
+        accounts[idx] = {
+            'key': key,
+            'host': host.lower(),
+            'user': user,
+            'name': entry['name'].strip(),
+            'email': entry['email'],
+            'token_secret': secret_name(host.lower(), user, 'token'),
+            'ssh_secret': secret_name(host.lower(), user, 'ssh'),
+        }
+    return accounts
+
+
+def parse_repo_url(value, *, allow_shorthand=True):
     if not isinstance(value, str) or not value.isprintable() or any(c.isspace() for c in value):
-        raise ConfigError('请提供完整仓库 URL。')
+        raise store.CredPortError('请提供有效的仓库 URL 或 owner/repo。')
     if '://' in value:
         try:
             url = urllib.parse.urlsplit(value)
             if url.scheme not in ('https', 'ssh') or url.query or url.fragment or url.port is not None:
-                raise ValueError()
+                raise ValueError
             if url.scheme == 'https' and url.username is not None:
-                raise ValueError()
+                raise ValueError
             if url.scheme == 'ssh' and (url.username != 'git' or url.password is not None):
-                raise ValueError()
-            hostname, path = url.hostname, url.path.strip('/')
+                raise ValueError
+            host, path = url.hostname, url.path.strip('/')
         except ValueError:
-            raise ConfigError('只支持不含凭据、端口、查询或片段的 HTTPS/SSH 仓库 URL。') from None
-    else:
+            raise store.CredPortError('只支持不含凭据、端口或查询参数的 HTTPS/SSH 仓库 URL。') from None
+    elif value.startswith('git@'):
         match = re.fullmatch(r'git@([a-zA-Z0-9.-]+):([^\s]+)', value)
         if not match:
-            raise ConfigError('仓库 URL 必须为 https://host/owner/repo 或 git@host:owner/repo。')
-        hostname, path = match.groups()
-        path = path.rstrip('/')
-    hostname = (hostname or '').lower()
-    host = aliases.get(hostname, hostname)
-    if host not in hosts:
-        raise ConfigError('仓库主机或 SSH Host 未登记；不会选择默认账号。')
+            raise store.CredPortError('SSH 仓库格式应为 git@host:owner/repo。')
+        host, path = match.group(1), match.group(2).rstrip('/')
+    elif allow_shorthand:
+        host, path = 'github.com', value.strip('/')
+    else:
+        raise store.CredPortError('请提供完整的仓库 URL。')
+    host = (host or '').lower()
     if path.endswith('.git'):
         path = path[:-4]
     parts = path.split('/')
-    if (len(parts) != 2 or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9-]*', parts[0])
+    if (not host or len(parts) != 2 or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9-]*', parts[0])
             or not re.fullmatch(r'[a-zA-Z0-9_.-]+', parts[1]) or parts[1] in ('.', '..')):
-        raise ConfigError('仓库 URL 必须包含唯一的 owner/repo。')
-    if hostname != host and value.lower().startswith('https://'):
-        raise ConfigError('HTTPS 仓库请使用真实主机名。')
-    return hostname, {'host': host, 'owner': parts[0], 'repo': parts[1], 'full_name': '/'.join(parts)}
+        raise store.CredPortError('仓库标识必须包含唯一的 owner/repo。')
+    return {'host': host, 'owner': parts[0], 'repo': parts[1], 'full_name': f'{parts[0]}/{parts[1]}'}
 
 
-def resolve(value, user=None):
-    doc = current()
-    if 'github' not in doc:
-        raise ConfigError('没有导入 GitHub 账号。')
-    hosts, aliases = parse_accounts(doc['github'])
-    hostname, target = repository(value, hosts, aliases)
-    selected = user if user is not None else target['owner']
-    entry = hosts[target['host']].get(selected.lower())
-    if not entry:
-        raise ConfigError('仓库 owner 没有对应的已登记账号；请明确 --user，不会猜测或回退。')
-    if hostname not in (target['host'], entry['ssh_host'].lower()):
-        raise ConfigError('SSH 别名与所选账号不符。')
-    return {**target, **entry,
-            'token_ref': f"github/{target['host']}/{entry['user']}",
-            'ssh_ref': f"ssh/{target['host']}/{entry['user']}",
-            'ssh_url': f"git@{entry['ssh_host']}:{target['full_name']}.git"}
-
-
-def gh_environment():
-    env = clean_environment()
-    env.update(GH_PROMPT_DISABLED='1', GH_NO_UPDATE_NOTIFIER='1')
-    return env
-
-
-def capture(command, env=None, timeout=25):
+def _capture(cmd, env=None, timeout=25):
     try:
-        return subprocess.run(command, env=env if env is not None else clean_environment(),
+        return subprocess.run(cmd, env=env if env is not None else store.clean_env(),
                               capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise ConfigError('只读核验超时，请检查网络。') from None
+        raise store.CredPortError('命令执行超时，请检查网络。') from None
     except OSError:
-        raise ConfigError('无法启动 gh、git 或 ssh，请检查工具安装。') from None
+        raise store.CredPortError(f'无法启动 {cmd[0]}，请检查是否已安装。') from None
 
 
-def credentials(profile):
-    env = gh_environment()
-    token = read_token(f"github/{profile['host']}/{profile['user']}")
-    field = 'GH_TOKEN' if profile['host'] == 'github.com' or profile['host'].endswith('.ghe.com') else 'GH_ENTERPRISE_TOKEN'
-    operation = env.copy()
-    operation.update({field: token, 'GH_HOST': profile['host']})
-    if 'full_name' in profile:
-        operation['GH_REPO'] = f"{profile['host']}/{profile['full_name']}"
-    return token, operation
+def detect_repo_url(remote='origin'):
+    res = _capture(['git', 'remote', 'get-url', remote])
+    urls = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    if res.returncode or not urls:
+        raise store.CredPortError(f'无法从当前目录读取 remote {remote}；请进入仓库目录或显式传入 -r <repo>。')
+    return urls[0]
 
 
-def api_json(profile, env, path):
-    response = capture(['gh', 'api', '--hostname', profile['host'], '--method', 'GET', path], env)
-    if response.returncode:
-        raise ConfigError('GitHub API 只读核验失败，请检查网络、凭据或目标仓库权限。')
-    try:
-        return json.loads(response.stdout, object_pairs_hook=unique_object)
-    except ValueError:
-        raise ConfigError('GitHub API 核验未返回有效 JSON。') from None
+def resolve(repo_url=None, user=None, remote='origin'):
+    cfg = store.load_config(required=True)
+    accounts = parse_accounts(cfg['github'])
+    if not accounts:
+        raise store.CredPortError('尚未登记 GitHub 账号，请先运行 credport gh add。')
+    target = parse_repo_url(repo_url if repo_url is not None else detect_repo_url(remote))
+    selected = user if user is not None else target['owner']
+    entry = accounts.get((target['host'], selected.lower()))
+    if not entry:
+        raise store.CredPortError(
+            f"未找到 {target['host']} 账号 {selected}；组织仓库请显式指定 -u <user>，不会回退到默认账号。"
+        )
+    return {
+        **target,
+        'user': entry['user'],
+        'name': entry['name'],
+        'email': entry['email'],
+        'token_secret': entry['token_secret'],
+        'ssh_secret': entry['ssh_secret'],
+        'ssh_url': f"git@{target['host']}:{target['full_name']}.git",
+    }
 
 
-def verify_api(profile, env, verify_repository=True):
-    user = api_json(profile, env, 'user')
-    if not isinstance(user, dict) or str(user.get('login', '')).lower() != profile['user'].lower():
-        raise ConfigError('固定凭据的实际 GitHub 账号与映射不一致，操作停止。')
-    if verify_repository:
-        target = api_json(profile, env, f"repos/{profile['full_name']}")
-        if not isinstance(target, dict) or str(target.get('full_name', '')).lower() != profile['full_name'].lower():
-            raise ConfigError('实际仓库与目标 URL 不一致，操作停止。')
-    return profile['user']
+def _target_id(info):
+    return info['host'], info['full_name'].lower()
 
 
-def verify_ssh(profile, ssh):
-    config = capture([*ssh, '-G', f"git@{profile['ssh_host']}"])
-    actual = {}
-    for line in config.stdout.splitlines():
-        key, _, value = line.partition(' ')
-        actual.setdefault(key, []).append(value)
-    if (config.returncode or actual.get('hostname') != [profile['host']]
-            or actual.get('user') != ['git'] or actual.get('identitiesonly') != ['yes']):
-        raise ConfigError('SSH Host 的实际主机、用户或 IdentitiesOnly 与映射不符。')
-    response = capture([*ssh, '-T', f"git@{profile['ssh_host']}"])
-    if 'Host key verification failed' in response.stderr:
-        raise ConfigError('SSH 主机密钥未通过核验。CredPort 忽略自定义 SSH 配置，请在可信终端运行 '
-                          'credport doctor，对照官方指纹核查真实主机在 ~/.ssh/known_hosts 或系统文件中的记录。'
-                          '不要关闭严格校验或直接覆盖旧密钥。')
-    greeting = re.search(r"Hi ([^!\s]+)! You've successfully authenticated", response.stdout + response.stderr)
-    if not greeting or greeting.group(1).lower() != profile['user'].lower():
-        raise ConfigError('SSH 实际登录账号与映射不符或认证失败，操作停止。')
-    return profile['user']
+def _split_prefix_flags(argv):
+    repo_url, user, help_requested = None, None, False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == '--':
+            i += 1
+            break
+        if arg in ('-h', '--help'):
+            help_requested = True
+            i += 1
+        elif arg in ('-r', '--repo'):
+            if i + 1 >= len(argv):
+                raise store.CredPortError(f'{arg} 缺少仓库参数。')
+            repo_url = argv[i + 1]
+            i += 2
+        elif arg.startswith(('--repo=', '-r=')):
+            repo_url = arg.split('=', 1)[1]
+            i += 1
+        elif arg in ('-u', '--user'):
+            if i + 1 >= len(argv):
+                raise store.CredPortError(f'{arg} 缺少账号参数。')
+            user = argv[i + 1]
+            i += 2
+        elif arg.startswith(('--user=', '-u=')):
+            user = arg.split('=', 1)[1]
+            i += 1
+        elif arg.startswith('-'):
+            break
+        else:
+            break
+    return repo_url, user, help_requested, argv[i:]
 
 
-def trim_command(command, executable):
-    if command[:1] == ['--']:
-        command = command[1:]
-    if command[:1] == [executable]:
-        command = command[1:]
-    if not command:
-        raise ConfigError('缺少要执行的工具命令。')
-    return command
-
-
-def run_gh(profile, command):
-    command = trim_command(command, 'gh')
-    if command[0] not in CONTEXT_COMMANDS:
-        raise ConfigError('run 仅支持 pr、issue、release、run、workflow、variable、secret、cache；API 使用 api 子命令。')
-    if any(arg in ('--repo', '-R', '--hostname') or arg.startswith(('--repo=', '-R', '--hostname=')) for arg in command):
-        raise ConfigError('仓库和主机已由映射固定，命令中不能再次覆盖。')
-    if command[:2] == ['pr', 'checkout']:
-        raise ConfigError('pr checkout 会另行调用 Git，请使用 git 子命令按映射执行 fetch 后检出。')
-    for argument in command[2:3]:
-        if argument.startswith(('https://', 'http://')):
-            link = urllib.parse.urlsplit(argument)
-            parts = link.path.strip('/').split('/')
-            if link.hostname != profile['host'] or '/'.join(parts[:2]).lower() != profile['full_name'].lower():
-                raise ConfigError('命令中的目标链接与 --repo 不一致。')
-    token, env = credentials(profile)
-    verify_api(profile, env)
-    return forward(['gh', *command], env, token)
-
-
-def run_api(profile, method, path, data_file=None):
-    path = path.replace('{owner}', profile['owner']).replace('{repo}', profile['repo'])
-    if path.startswith('//'):
-        raise ConfigError('不允许将主机名作为 API 路径。')
-    path = path.removeprefix('/')
-    parsed = urllib.parse.urlsplit(path)
-    prefix = f"repos/{profile['full_name']}"
-    if (parsed.scheme or parsed.netloc or parsed.fragment or '\\' in path
-            or any(part in ('.', '..') for part in urllib.parse.unquote(parsed.path).split('/'))
-            or not (parsed.path == prefix or parsed.path.startswith(prefix + '/')
-                    or (method == 'GET' and path == 'user'))):
-        raise ConfigError('API 仅支持当前 /repos/{owner}/{repo} 路径或 GET /user。')
-    if data_file and not Path(data_file).is_file():
-        raise ConfigError('API 请求体文件不存在。')
-    token, env = credentials(profile)
-    verify_api(profile, env, verify_repository=path != 'user')
-    command = ['gh', 'api', '--hostname', profile['host'], '--method', method, path]
-    if data_file:
-        command.extend(['--input', data_file])
-    return forward(command, env, token)
-
-
-def git_environment():
-    env = clean_environment()
-    for key in ('GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL',
-                'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT'):
-        env.pop(key, None)
-    return env
-
-
-def git_base(profile):
+def _git_base(profile):
     return ['git', '-c', f"user.name={profile['name']}", '-c', f"user.email={profile['email']}",
             '-c', 'user.useConfigOnly=true']
 
 
-def target_key(profile):
-    return profile['host'], profile['full_name'].lower()
+def _clone_arg_index(args):
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == '--':
+            return i + 1 if i + 1 < len(args) else None
+        if arg in CLONE_VAL_FLAGS:
+            i += 2
+        elif arg.startswith('-'):
+            i += 1
+        else:
+            return i
+    return None
 
 
-def verify_ident(profile, base, env):
-    for variable in ('GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'):
-        response = capture([*base, 'var', variable], env)
-        match = re.fullmatch(r'(.+) <([^<>]+)> \d+ [+-]\d{4}\s*', response.stdout)
-        if response.returncode or not match or match.groups() != (profile['name'], profile['email']):
-            raise ConfigError('实际 Git author/committer 与映射不一致。')
+def _run_git_clone(cmd, repo_url, user):
+    idx = _clone_arg_index(cmd[1:])
+    pos_idx = (idx + 1) if idx is not None else None
+    if repo_url is None:
+        if pos_idx is None:
+            raise store.CredPortError('git clone 需要提供仓库 URL 或 -r <repo>。')
+        profile = resolve(cmd[pos_idx], user)
+        clone_args = [*cmd[1:pos_idx], profile['ssh_url'], *cmd[pos_idx + 1:]]
+    else:
+        profile = resolve(repo_url, user)
+        if pos_idx is not None and ('://' in cmd[pos_idx] or cmd[pos_idx].startswith('git@')):
+            parsed = parse_repo_url(cmd[pos_idx], allow_shorthand=False)
+            if _target_id(parsed) != _target_id(profile):
+                raise store.CredPortError('clone 的目标 URL 与 -r 不一致，已停止。')
+            clone_args = [*cmd[1:pos_idx], profile['ssh_url'], *cmd[pos_idx + 1:]]
+        elif pos_idx is not None:
+            clone_args = [*cmd[1:pos_idx], profile['ssh_url'], *cmd[pos_idx:]]
+        else:
+            clone_args = [*cmd[1:], profile['ssh_url']]
+    key = store.read_secret(profile['ssh_secret'])
+    with ssh.mapped_ssh(profile['host'], key) as ssh_cmd:
+        full_cmd = [*_git_base(profile), '-c', f'core.sshCommand={shlex.join(ssh_cmd)}',
+                    '-c', 'submodule.recurse=false', 'clone', *clone_args]
+        return store.run_child(full_cmd, store.clean_env())
 
 
-def remote_git(profile, base, command, env):
-    with mapped_ssh(profile) as ssh:
-        verify_ssh(profile, ssh)
-        return forward([*base, '-c', f'core.sshCommand={shlex.join(ssh)}',
-                        '-c', 'submodule.recurse=false', *command], env)
+def _find_remote_name(args):
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == '--':
+            return args[i + 1] if i + 1 < len(args) else 'origin'
+        if arg in REMOTE_VAL_FLAGS:
+            i += 2
+        elif arg.startswith('-'):
+            i += 1
+        else:
+            return arg
+    return 'origin'
 
 
-def run_git(profile, command):
-    command = trim_command(command, 'git')
-    action = command[0]
-    if action not in LOCAL_GIT_COMMANDS | {'fetch', 'pull', 'push', 'clone'}:
-        raise ConfigError('git 支持 clone、fetch、pull、push 和常用本地命令；历史修改按 GitHub 规范单独处理。')
-    if any(arg in ('--author', '--amend', '--reset-author') or arg.startswith('--author=') for arg in command):
-        raise ConfigError('指定原作者或修改历史的提交需按 GitHub 规范单独处理。')
-    if action == 'commit' and any(arg in ('-c', '-C', '--reuse-message', '--reedit-message')
-                                  or arg.startswith(('--reuse-message=', '--reedit-message=')) for arg in command):
-        raise ConfigError('复用原提交作者的操作需按 GitHub 规范单独处理。')
-    env = git_environment()
-    base = git_base(profile)
-    verify_ident(profile, base, env)
+def _run_git_remote(cmd, repo_url, user):
+    action = cmd[0]
+    if any(arg.split('=', 1)[0] in ('--all', '--mirror', '--multiple', '--repo') for arg in cmd[1:]):
+        raise store.CredPortError('远程操作不能使用 --all / --mirror / --multiple / --repo。')
+    remote = _find_remote_name(cmd[1:])
+    get_url = ['git', 'remote', 'get-url', '--all'] + (['--push'] if action == 'push' else []) + [remote]
+    res = _capture(get_url)
+    urls = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    if res.returncode or not urls:
+        raise store.CredPortError(f'remote {remote} 不存在或缺少 URL。')
+    profile = resolve(repo_url if repo_url is not None else urls[0], user)
+    base = _git_base(profile)
+    for url in urls:
+        parsed = parse_repo_url(url)
+        if _target_id(parsed) != _target_id(profile):
+            raise store.CredPortError(f'remote {remote} 的仓库地址与目标不一致，已停止。')
+        base.extend(['-c', f"url.{profile['ssh_url']}.insteadOf={url}"])
+    key = store.read_secret(profile['ssh_secret'])
+    with ssh.mapped_ssh(profile['host'], key) as ssh_cmd:
+        full_cmd = [*base, '-c', f'core.sshCommand={shlex.join(ssh_cmd)}',
+                    '-c', 'submodule.recurse=false', *cmd]
+        return store.run_child(full_cmd, store.clean_env())
+
+
+def cli_git(argv):
+    repo_url, user, help_requested, cmd = _split_prefix_flags(argv)
+    if help_requested or not cmd:
+        print('用法: credport git [-r <repo>] [-u <user>] [--] <git子命令...>\n'
+              '示例:\n'
+              '  credport git clone git@github.com:alice/site.git\n'
+              '  credport git status\n'
+              '  credport git -u alice push origin main')
+        return 0
+    if cmd[0] == 'git':
+        cmd = cmd[1:]
+    if not cmd:
+        raise store.CredPortError('缺少 git 子命令。')
+    action = cmd[0]
     if action == 'clone':
-        if len(command) > 2 or (len(command) == 2 and command[1].startswith('-')):
-            raise ConfigError('clone 只接受可选目标目录；仓库 URL 使用外层 --repo。')
-        return remote_git(profile, base, ['clone', profile['ssh_url'], *command[1:]], env)
-
-    if action in {'fetch', 'pull', 'push'}:
-        if len(command) < 2 or command[1].startswith('-'):
-            raise ConfigError('远程命令须明确 remote，例如 push origin main。')
-        if any(arg.split('=', 1)[0] in ('--all', '--mirror', '--repo', '--multiple', '--recurse-submodules')
-               for arg in command):
-            raise ConfigError('远程命令不能覆盖目标或操作多个仓库。')
-        remote = command[1]
-        arguments = ['remote', 'get-url', '--all']
-        if action == 'push':
-            arguments.append('--push')
-        response = capture([*base, *arguments, remote], env)
-        urls = response.stdout.splitlines()
-        if response.returncode or not urls:
-            raise ConfigError('remote 不存在或缺少 URL。')
-        for url in urls:
-            actual = resolve(url, profile['user'])
-            if target_key(actual) != target_key(profile):
-                raise ConfigError('remote 的实际仓库与 --repo 不一致，操作停止。')
-            base.extend(['-c', f"url.{profile['ssh_url']}.insteadOf={url}"])
-        routed = capture([*base, *arguments, remote], env)
-        if routed.returncode or not routed.stdout.strip() or any(url != profile['ssh_url'] for url in routed.stdout.splitlines()):
-            raise ConfigError('本次 Git URL 路由与映射不一致。')
-        return remote_git(profile, base, command, env)
-
-    remotes = capture([*base, 'remote'], env)
-    if remotes.returncode:
-        raise ConfigError('请在目标 Git 仓库内执行本地命令。')
-    if remotes.stdout.strip():
-        matched = False
-        for remote in remotes.stdout.splitlines():
-            response = capture([*base, 'remote', 'get-url', '--all', remote], env)
-            for url in response.stdout.splitlines():
-                try:
-                    matched |= target_key(resolve(url, profile['user'])) == target_key(profile)
-                except ConfigError:
-                    continue
-        if not matched:
-            raise ConfigError('当前仓库的 remote 与 --repo 不一致，操作停止。')
-    code = forward([*base, *command], env)
-    if not code and action == 'commit':
-        actual = capture([*base, 'show', '-s', '--format=%an%n%ae%n%cn%n%ce', 'HEAD'], env)
-        if actual.returncode or actual.stdout.splitlines() != [profile['name'], profile['email']] * 2:
-            raise ConfigError('提交后的实际 author/committer 与映射不一致，请检查本次提交。')
-    return code
+        return _run_git_clone(cmd, repo_url, user)
+    if action in {'fetch', 'pull', 'push', 'ls-remote'}:
+        return _run_git_remote(cmd, repo_url, user)
+    profile = resolve(repo_url, user)
+    if repo_url is not None:
+        remotes = _capture(['git', 'remote'])
+        if remotes.returncode == 0 and remotes.stdout.strip():
+            matched = False
+            for r in remotes.stdout.splitlines():
+                r_urls = _capture(['git', 'remote', 'get-url', '--all', r.strip()])
+                for u in r_urls.stdout.splitlines():
+                    try:
+                        matched |= _target_id(parse_repo_url(u.strip())) == _target_id(profile)
+                    except store.CredPortError:
+                        continue
+            if not matched:
+                raise store.CredPortError('当前仓库的 remote 与 -r 不一致，已停止。')
+    return store.run_child([*_git_base(profile), *cmd], store.clean_env())
 
 
-def check(profile, only=None, account_only=False):
-    result = dict(verified=True, host=profile['host'], user=profile['user'], repository_checked=False)
+def _gh_env(profile):
+    token = store.read_token(profile['token_secret'])
+    env = store.clean_env()
+    field = 'GH_TOKEN' if profile['host'] == 'github.com' or profile['host'].endswith('.ghe.com') else 'GH_ENTERPRISE_TOKEN'
+    env.update({
+        field: token,
+        'GH_HOST': profile['host'],
+        'GH_REPO': f"{profile['host']}/{profile['full_name']}",
+        'GH_PROMPT_DISABLED': '1',
+        'GH_NO_UPDATE_NOTIFIER': '1',
+    })
+    return token, env
+
+
+def _api_json(host, env, path):
+    res = _capture(['gh', 'api', '--hostname', host, '--method', 'GET', path], env=env)
+    if res.returncode:
+        raise store.CredPortError(f'GitHub API 核验失败（GET {path}），请检查网络或 Token 权限。')
+    try:
+        return json.loads(res.stdout, object_pairs_hook=store.unique_object)
+    except ValueError:
+        raise store.CredPortError('GitHub API 未返回有效 JSON。') from None
+
+
+def verify(profile, only=None, account_only=False):
+    result = {'verified': True, 'host': profile['host'], 'user': profile['user'], 'repository_checked': False}
     if only != 'ssh':
-        _, env = credentials(profile)
-        result['api_user'] = verify_api(profile, env, not account_only)
+        _, env = _gh_env(profile)
+        user_obj = _api_json(profile['host'], env, 'user')
+        if not isinstance(user_obj, dict) or str(user_obj.get('login', '')).lower() != profile['user'].lower():
+            raise store.CredPortError('API Token 对应的实际 GitHub 账号与配置不符。')
+        result['api_user'] = profile['user']
         if not account_only:
+            repo_obj = _api_json(profile['host'], env, f"repos/{profile['full_name']}")
+            if not isinstance(repo_obj, dict) or str(repo_obj.get('full_name', '')).lower() != profile['full_name'].lower():
+                raise store.CredPortError('实际仓库与目标不一致。')
             result.update(repository_checked=True, full_name=profile['full_name'])
     if only != 'api':
-        with mapped_ssh(profile) as ssh:
-            result['ssh_user'] = verify_ssh(profile, ssh)
-    if only is None:
-        verify_ident(profile, git_base(profile), git_environment())
-        result.update(git_identity_verified=True, name=profile['name'], email=profile['email'])
+        key = store.read_secret(profile['ssh_secret'])
+        with ssh.mapped_ssh(profile['host'], key) as ssh_cmd:
+            res = _capture([*ssh_cmd, '-T', f"git@{profile['host']}"])
+            if 'Host key verification failed' in res.stderr:
+                raise store.CredPortError('SSH 主机密钥核验失败，请检查 ~/.ssh/known_hosts。')
+            greeting = re.search(r"Hi ([^!\s]+)! You've successfully authenticated", res.stdout + res.stderr)
+            if not greeting or greeting.group(1).lower() != profile['user'].lower():
+                raise store.CredPortError('SSH 实际登录账号与配置不符或认证失败。')
+            result['ssh_user'] = profile['user']
     return result
 
 
-def execute(args):
+def _expand_api_path(cmd, profile):
+    args = list(cmd)
+    i = 1
+    while i < len(args):
+        arg = args[i]
+        if arg == '--':
+            if i + 1 < len(args):
+                args[i + 1] = args[i + 1].replace('{owner}', profile['owner']).replace('{repo}', profile['repo'])
+            break
+        if arg in GH_API_VAL_FLAGS:
+            i += 2
+        elif arg.startswith('-'):
+            i += 1
+        else:
+            args[i] = arg.replace('{owner}', profile['owner']).replace('{repo}', profile['repo'])
+            break
+    return args
+
+
+def _cli_gh_builtin(sub, rest, repo_url=None, user=None):
+    parser = argparse.ArgumentParser(prog=f'credport gh {sub}')
+    if sub == 'add':
+        parser.add_argument('user')
+        parser.add_argument('--name', required=True)
+        parser.add_argument('--email', required=True)
+        parser.add_argument('--host', default='github.com')
+        args = parser.parse_args(rest)
+        host = args.host.lower()
+        _validate_account(host, args.user, args.name, args.email)
+        cfg = store.load_config(required=False)
+        accounts = parse_accounts(cfg['github'])
+        if (host, args.user.lower()) in accounts:
+            raise store.CredPortError(f'GitHub 账号 {host}/{args.user} 已存在。')
+        key = account_key(host, args.user)
+        entry = {'host': host, 'name': args.name.strip(), 'email': args.email}
+        cfg['github'][key] = entry
+        store.save_config(cfg)
+        print(f'已添加 GitHub 账号 {key}。请继续录入凭据：\n'
+              f'  credport gh set-token {args.user}' + (f' --host {host}' if host != 'github.com' else '') + '\n'
+              f'  credport gh set-ssh {args.user}' + (f' --host {host}' if host != 'github.com' else '') + ' < ~/.ssh/id_ed25519')
+        return 0
+
+    if sub in ('rm', 'set-token', 'set-ssh'):
+        parser.add_argument('user')
+        parser.add_argument('--host', default='github.com')
+        if sub == 'rm':
+            parser.add_argument('--keep-secrets', action='store_true')
+        args = parser.parse_args(rest)
+        host = args.host.lower()
+        cfg = store.load_config(required=True)
+        accounts = parse_accounts(cfg['github'])
+        entry = accounts.get((host, args.user.lower()))
+        if not entry:
+            raise store.CredPortError(f'未找到 GitHub 账号 {host}/{args.user}。')
+        if sub == 'rm':
+            del cfg['github'][entry['key']]
+            store.save_config(cfg)
+            if not args.keep_secrets:
+                store.delete_secret(entry['token_secret'])
+                store.delete_secret(entry['ssh_secret'])
+            print(f"已移除 GitHub 账号 {entry['key']}。")
+        elif sub == 'set-token':
+            raw = store.read_secret_input(f"GitHub Token ({entry['user']}，输入隐藏): ", allow_tty=True)
+            token = store.validate_token(raw)
+            path = store.write_secret(entry['token_secret'], token.encode('utf-8'))
+            print(f'已保存 Token 至 {path}。')
+        else:
+            raw = store.read_secret_input('', allow_tty=False)
+            normalized = ssh.validate_ssh_key(raw)
+            path = store.write_secret(entry['ssh_secret'], normalized)
+            print(f'已保存 SSH 私钥至 {path}。')
+        return 0
+
+    parser.add_argument('-r', '--repo', default=repo_url)
+    parser.add_argument('-u', '--user', default=user)
+    parser.add_argument('--json', action='store_true')
+    if sub == 'check':
+        parser.add_argument('--only', choices=['api', 'ssh'])
+        parser.add_argument('--account-only', action='store_true')
+    args = parser.parse_args(rest)
     profile = resolve(args.repo, args.user)
-    if args.action == 'resolve':
-        return profile
-    elif args.action == 'check':
-        return check(profile, args.only, args.account_only)
-    elif args.action == 'run':
-        return run_gh(profile, args.command)
-    elif args.action == 'api':
-        return run_api(profile, args.method, args.path, args.data_file)
-    elif args.action == 'git':
-        return run_git(profile, args.command)
-    else:
-        raise ConfigError('未知操作。请运行 credport providers describe github。')
+    out = profile if sub == 'resolve' else verify(profile, args.only, args.account_only)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cli_gh(argv):
+    if argv and argv[0] in GH_BUILTINS:
+        return _cli_gh_builtin(argv[0], argv[1:])
+    repo_url, user, help_requested, cmd = _split_prefix_flags(argv)
+    if help_requested or not cmd:
+        print('用法: credport gh [-r <repo>] [-u <user>] <gh子命令...>\n'
+              '      credport gh <add|rm|set-token|set-ssh|resolve|check> ...\n'
+              '示例:\n'
+              '  credport gh add alice --name "Alice" --email alice@example.com\n'
+              '  credport gh set-token alice\n'
+              '  credport gh set-ssh alice < ~/.ssh/id_ed25519\n'
+              '  credport gh pr list\n'
+              '  credport gh api repos/{owner}/{repo}')
+        return 0
+    if cmd[0] in ('resolve', 'check'):
+        return _cli_gh_builtin(cmd[0], cmd[1:], repo_url=repo_url, user=user)
+    if cmd[0] == 'gh':
+        cmd = cmd[1:]
+    if not cmd:
+        raise store.CredPortError('缺少 gh 子命令。')
+    if any(arg in ('-R', '--repo', '--hostname') or arg.startswith(('-R', '--repo=', '--hostname=')) for arg in cmd):
+        raise store.CredPortError('仓库与主机由 CredPort 固定，不能在 gh 参数中覆盖 -R / --repo / --hostname。')
+    profile = resolve(repo_url, user)
+    if cmd[0] == 'api':
+        cmd = _expand_api_path(cmd, profile)
+    token, env = _gh_env(profile)
+    return store.run_child(['gh', *cmd], env, redact=(token,))

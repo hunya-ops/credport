@@ -4,6 +4,5 @@ dist/
 *.cred
 *.cpbak
 *.json
-!src/services/*.json
 .env*
 *.pem
