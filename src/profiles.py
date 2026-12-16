@@ -183,8 +183,12 @@ def summary(doc):
     return '，'.join(counts) + '。'
 
 
+def serialize(doc):
+    return (json.dumps(validate(doc), ensure_ascii=False, indent=2) + '\n').encode()
+
+
 def write(doc, path, replace=False):
-    data = (json.dumps(validate(doc), ensure_ascii=False, indent=2) + '\n').encode()
+    data = serialize(doc)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:

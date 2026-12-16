@@ -215,7 +215,9 @@ def remote_git(profile, base, command, env):
                         '-c', 'submodule.recurse=false', *command], env)
 
 
-def run_git(profile, command):
+def run_git(profile, command, *, transport=None, resolver=None):
+    connect = transport or remote_git
+    lookup = resolver or resolve
     command = trim_command(command, 'git')
     action = command[0]
     if action not in LOCAL_GIT_COMMANDS | {'fetch', 'pull', 'push', 'clone'}:
@@ -231,7 +233,7 @@ def run_git(profile, command):
     if action == 'clone':
         if len(command) > 2 or (len(command) == 2 and command[1].startswith('-')):
             raise ConfigError('clone 只接受可选目标目录；仓库 URL 使用外层 --repo。')
-        return remote_git(profile, base, ['clone', profile['ssh_url'], *command[1:]], env)
+        return connect(profile, base, ['clone', profile['ssh_url'], *command[1:]], env)
 
     if action in {'fetch', 'pull', 'push'}:
         if len(command) < 2 or command[1].startswith('-'):
@@ -248,14 +250,14 @@ def run_git(profile, command):
         if response.returncode or not urls:
             raise ConfigError('remote 不存在或缺少 URL。')
         for url in urls:
-            actual = resolve(url, profile['user'])
+            actual = lookup(url, profile['user'])
             if target_key(actual) != target_key(profile):
                 raise ConfigError('remote 的实际仓库与 --repo 不一致，操作停止。')
             base.extend(['-c', f"url.{profile['ssh_url']}.insteadOf={url}"])
         routed = capture([*base, *arguments, remote], env)
         if routed.returncode or not routed.stdout.strip() or any(url != profile['ssh_url'] for url in routed.stdout.splitlines()):
             raise ConfigError('本次 Git URL 路由与映射不一致。')
-        return remote_git(profile, base, command, env)
+        return connect(profile, base, command, env)
 
     remotes = capture([*base, 'remote'], env)
     if remotes.returncode:
@@ -266,7 +268,7 @@ def run_git(profile, command):
             response = capture([*base, 'remote', 'get-url', '--all', remote], env)
             for url in response.stdout.splitlines():
                 try:
-                    matched |= target_key(resolve(url, profile['user'])) == target_key(profile)
+                    matched |= target_key(lookup(url, profile['user'])) == target_key(profile)
                 except ConfigError:
                     continue
         if not matched:

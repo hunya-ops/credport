@@ -12,7 +12,7 @@ function button(text, action, css = 'link') {
   node.onclick = action;
   return node;
 }
-let session, state, idle, filter = '';
+let session, state, idle, filter = '', sharedMode = false;
 let overview, selected, polling, generation = 0;
 function finish() {
   clearTimeout(idle);
@@ -23,7 +23,8 @@ function finish() {
   $('modal').close();
   $('fields').replaceChildren();
   $('rows').replaceChildren();
-  for (const id of ['choices', 'install', 'access', 'trial', 'outcome', 'health', 'notice']) $(id).replaceChildren();
+  $('grants').replaceChildren();
+  for (const id of ['choices', 'install', 'access', 'trial', 'outcome', 'health', 'notice', 'transferResult']) $(id).replaceChildren();
   $('search').value = '';
   $('gate').hidden = $('desk').hidden = $('exit').hidden = true;
   $('ended').hidden = false;
@@ -56,6 +57,12 @@ $('login').onsubmit = async event => {
     $('code').value = '';
     const login = await api('login', {code});
     session = login.session;
+    sharedMode = login.shared;
+    if (sharedMode) {
+      $('connection').textContent = '系统共享库';
+      $('clientsTab').textContent = '共享授权';
+      $('next').parentNode.hidden = true;
+    }
     $('gate').hidden = true;
     $('desk').hidden = $('exit').hidden = false;
     await page(login.guide);
@@ -74,15 +81,22 @@ async function refresh() {
     if (id !== generation) return;
     state = snapshot;
     render();
-    if (!$('clients').hidden) await loadGuide(id);
+    if (!$('sharedAccess').hidden) {
+      const access = await api('shared-list');
+      if (generation === id) renderGrants(access);
+    } else if (!$('clients').hidden) await loadGuide(id);
   }
   catch (error) { $('notice').textContent = error.message; }
 }
 $('refresh').onclick = refresh;
 $('search').oninput = () => { if (state) render(); };
 $('add').onclick = () => { if (state) edit(); };
+$('backup').onclick = () => { if (state) backup(); };
+$('restore').onclick = () => { if (state) restore(); };
 function render() {
   $('notice').textContent = '';
+  $('transferResult').hidden = true;
+  $('backup').hidden = !state.rows.length;
   const tabs = $('tabs'), list = $('rows');
   tabs.replaceChildren();
   list.replaceChildren();
@@ -121,7 +135,7 @@ function render() {
   if (!list.childElementCount) {
     const empty = el('div', null, 'panel empty');
     empty.append(el('p', state.rows.length ? '没有匹配的配置' : '还没有配置', 'muted'));
-    if (!state.rows.length) empty.append(button('导入本机映射', legacy, ''));
+    if (!state.rows.length) empty.append(sharedMode ? button('恢复备份', restore, '') : button('导入本机映射', legacy, ''));
     else empty.append(button('清除筛选', () => { filter = ''; $('search').value = ''; render(); }));
     list.append(empty);
   }
@@ -139,9 +153,11 @@ function dialog(title, action, submit, task, done) {
   fields.replaceChildren();
   $('editor').onsubmit = async event => {
     event.preventDefault();
+    error.textContent = '';
     $('submit').disabled = $('cancel').disabled = true;
     try {
       const payload = await task();
+      if (payload === null) return;
       const result = await api(action, {revision:rev, ...payload});
       if (done) {
         modal.close();
@@ -209,7 +225,7 @@ function put(row, item) {
 }
 function remove(row) {
   dialog('移除配置', 'remove', '确认移除', () => ({service:row.service, key:row.key}));
-  fields.append(el('p', row.title + ' · ' + row.key), el('p', '密文和查询授权会保留。若要停用，请先在「客户端接入」撤销授权。', 'muted'));
+  fields.append(el('p', row.title + ' · ' + row.key), note('密文和授权会保留。若要停用，请先撤销授权。'));
   modal.showModal();
 }
 function legacy() {
@@ -218,8 +234,125 @@ function legacy() {
   modal.showModal();
 }
 
+function transferField(title, type = 'password') {
+  const label = el('label', title), input = el('input');
+  input.required = true;
+  input.type = type;
+  if (type === 'password') input.autocomplete = 'new-password';
+  label.append(input);
+  fields.append(label);
+  return input;
+}
+function chooseServices(counts) {
+  const options = [];
+  for (const [id, count] of Object.entries(counts)) {
+    const line = el('div', null, 'permission'), label = el('label'), box = el('input');
+    box.type = 'checkbox';
+    box.checked = true;
+    box.value = id;
+    label.append(box, state.services[id].title);
+    const missing = count.missing ? ' · 缺 ' + count.missing + ' 项' : '';
+    const totals = count.entries + ' 个配置 · ' + count.saved + ' 份凭据' + missing;
+    line.append(label, el('small', totals, 'totals ' + (count.missing ? 'unsafe' : 'muted')));
+    fields.append(line);
+    options.push(box);
+  }
+  return () => {
+    const services = options.filter(box => box.checked).map(box => box.value);
+    if (!services.some(id => counts[id].saved)) throw Error('请选择至少一项含凭据的服务。');
+    return services;
+  };
+}
+function transferResult(counts, message) {
+  const sum = key => Object.values(counts).reduce((total, item) => total + item[key], 0);
+  const missing = sum('missing');
+  const result = $('transferResult');
+  result.textContent = message + '共 ' + sum('saved') + ' 份凭据。' +
+    (missing ? '有 ' + missing + ' 项凭据未包含在备份中。' : '');
+  result.hidden = false;
+}
+function backup() {
+  dialog('加密备份', 'backup', '下载加密备份', () => {
+    const length = Array.from(password.value).length;
+    if (!password.value.trim() || length < 12 || length > 1024) throw Error('密码需为 12 至 1024 个字符，不能全为空格。');
+    if (password.value !== again.value) throw Error('两次输入的备份密码不一致。');
+    const payload = {services:chosen(), password:password.value, code:code.value.trim()};
+    code.value = '';
+    return payload;
+  }, result => {
+    const link = el('a');
+    link.href = URL.createObjectURL(new Blob([result.archive], {type:'application/octet-stream'}));
+    link.download = 'credport-' + new Date().toISOString().slice(0, 10) + '.cpbak';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    transferResult(result.counts, '已生成加密备份，请检查下载文件。');
+  });
+  const counts = {};
+  for (const row of state.rows) {
+    const count = counts[row.service] ??= {entries:0, saved:0, missing:0};
+    count.entries++;
+    for (const item of row.credentials) count[item.state === 'saved' ? 'saved' : 'missing']++;
+  }
+  fields.append(note('备份所选服务的映射和凭据，不含 MCP 授权。'));
+  const chosen = chooseServices(counts);
+  const password = transferField('备份密码（至少 12 个字符）');
+  const again = transferField('再次输入密码');
+  fields.append(note('密码丢失将无法恢复备份，请与文件分开保管。'));
+  const code = el('input'), label = el('label', '终端确认码（3 分钟内有效）');
+  label.htmlFor = code.id = 'backupCode';
+  code.type = 'password';
+  code.required = true;
+  code.autocomplete = 'off';
+  const group = el('div', null, 'code');
+  const send = button('获取确认码', async () => {
+    const error = $('editor').querySelector('.error');
+    send.disabled = true;
+    error.textContent = '';
+    try {
+      await api('backup-code');
+      code.value = '';
+      code.placeholder = '输入终端显示的确认码';
+      send.textContent = '重新获取';
+      code.focus();
+    } catch (problem) { error.textContent = problem.message; }
+    finally { send.disabled = false; }
+  }, '');
+  group.append(code, send);
+  fields.append(label, group);
+  modal.showModal();
+}
+function restore() {
+  let chosen, payload;
+  dialog('恢复备份', 'restore', '校验备份', async () => {
+    if (!chosen) {
+      const file = source.files[0];
+      if (file.size > 8 * 1024 * 1024) throw Error('备份文件超过 8 MiB。');
+      const input = {archive:await file.text(), password:password.value};
+      password.value = '';
+      const counts = await api('backup-preview', input);
+      payload = input;
+      fields.replaceChildren(note('备份校验通过。选择要恢复的服务。'));
+      chosen = chooseServices(counts);
+      fields.append(note('遇到配置冲突或已有凭据会停止。MCP 授权保持不变。'));
+      $('submit').textContent = '确认恢复';
+      return null;
+    }
+    return {...payload, services:chosen()};
+  }, result => {
+    state = result.state;
+    filter = $('search').value = '';
+    render();
+    transferResult(result.counts, '已恢复并核验本机密文。请核对授权。');
+  });
+  const source = transferField('选择加密备份文件', 'file');
+  source.accept = '.cpbak';
+  const password = transferField('备份密码');
+  modal.showModal();
+}
+
 function page(clients) {
-  $('clients').hidden = !clients;
+  $('clients').hidden = !clients || sharedMode;
+  $('sharedAccess').hidden = !clients || !sharedMode;
   $('accounts').hidden = clients;
   $('clientsTab').setAttribute('aria-pressed', clients);
   $('accountsTab').setAttribute('aria-pressed', !clients);
@@ -229,6 +362,72 @@ $('clientsTab').onclick = $('next').onclick = () => page(true);
 $('accountsTab').onclick = () => page(false);
 
 const note = text => el('p', text, 'muted');
+const sharedLabels = {verify:'联网核验', 'git-read':'Git 拉取', 'git-push':'Git 推送', project:'读取项目'};
+function renderGrants(access) {
+  const list = $('grants');
+  list.replaceChildren(note('权限适用于该 Linux 用户的所有进程。撤销后，新请求立即生效。'));
+  $('grantAccess').onclick = () => grantAccess(access.revision);
+  if (!access.grants.length) list.append(note('尚未授权。'));
+  for (const row of access.grants) {
+    const line = el('div', null, 'permission'), info = el('div');
+    const allowed = ['身份查询', ...row.allow.map(key => sharedLabels[key]),
+      ...row.api.map(pair => pair.join(' ')), ...row.deploy.map(pair => '部署 ' + pair.join(' '))];
+    info.append(el('strong', row.agent + ' · ' + state.services[row.service].title),
+      note(row.target + (row.user ? ' · ' + row.user : '')), note(allowed.join('、')));
+    line.append(info, button('撤销', () => {
+      dialog('撤销共享授权', 'shared-change', '确认撤销', () => ({
+        revision:access.revision, mode:'revoke', agents:[row.agent], service:row.service, target:row.target
+      }), renderGrants);
+      fields.append(note(row.agent + ' · ' + row.target), note(allowed.join('、')));
+      modal.showModal();
+    }, 'link remove'));
+    list.append(line);
+  }
+}
+function grantAccess(revision) {
+  const service = el('select'), options = el('div');
+  const inputs = {};
+  dialog('新增共享授权', 'shared-change', '确认授权', () => {
+    const pairs = key => (inputs[key]?.value || '').trim().split(/\n/).filter(s => s.trim()).map(s => s.trim().split(/\s+/));
+    return {mode:'grant', revision, service:service.value, agents:agents.value.trim().split(/\s+/),
+      target:inputs.target.value.trim(), user:inputs.user?.value.trim() || null,
+      allow:Array.from(options.querySelectorAll('input:checked'), box => box.value),
+      api:pairs('api'), deploy:pairs('deploy')};
+  }, renderGrants);
+  const agents = transferField('Linux 用户名（多个用空格分隔）', 'text');
+  const label = el('label', '服务');
+  for (const [key, item] of Object.entries(state.services)) service.add(new Option(item.title, key));
+  label.append(service);
+  fields.append(label, options);
+  service.onchange = () => {
+    options.replaceChildren();
+    for (const key of Object.keys(inputs)) delete inputs[key];
+    const gh = service.value === 'github', gl = service.value === 'gitlab';
+    function field(key, title, placeholder, multiline = false) {
+      const label = el('label', title), input = el(multiline ? 'textarea' : 'input');
+      input.placeholder = placeholder;
+      input.required = key === 'target';
+      inputs[key] = input;
+      label.append(input);
+      options.append(label);
+    }
+    field('target', gh ? '仓库 URL' : gl ? '配置名' : '域名', gh ? 'https://github.com/alice/site' : gl ? 'docs' : 'example.com');
+    if (gh) field('user', 'GitHub 账号（组织仓库必填）', 'alice');
+    options.append(note('默认仅允许查询身份。按需增加以下权限。'));
+    for (const key of ['verify', ...(gh ? ['git-read','git-push'] : gl ? ['project'] : [])]) {
+      const line = el('div', null, 'permission'), label = el('label'), box = el('input');
+      box.type = 'checkbox';
+      box.value = key;
+      label.append(box, sharedLabels[key]);
+      line.append(label);
+      options.append(line);
+    }
+    if (!gl) field('api', 'API 方法和路径（每行一组）', gh ? 'GET /repos/{owner}/{repo}/issues' : 'GET /zones/{zone_id}/dns_records', true);
+    if (gh) field('deploy', '部署工作流和分支（每行一组）', 'deploy.yml main', true);
+  };
+  service.onchange();
+  modal.showModal();
+}
 const clientArgs = client => ({client:client.id, preview:client.preview});
 async function loadGuide(id) {
   for (const key of ['choices', 'access', 'install', 'trial', 'health', 'outcome']) $(key).replaceChildren();

@@ -269,7 +269,7 @@ class HttpProvider:
 
 def registry(services):
     reserved = {'credport', 'version', 'providers', 'agent', 'ui', 'install', 'upgrade', 'example', 'export',
-                'import', 'put', 'doctor', 'mcp'}
+                'import', 'put', 'doctor', 'mcp', 'backup', 'restore', 'shared', 'start', 'uninstall'}
     result = {}
     for provider in services:
         names = (provider.id,) if provider.alias is None else (provider.id, provider.alias)

@@ -1,4 +1,4 @@
-"""Short-lived loopback console. There is deliberately no secret read API."""
+"""Short-lived loopback console. A portable backup also requires terminal confirmation."""
 import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +12,8 @@ import threading
 import time
 from zipfile import ZipFile
 
+import backup
+import backup_crypto
 import onboarding
 import profiles
 import providers
@@ -65,11 +67,19 @@ def snapshot(doc):
 
 
 def update(action, request):
+    if action == 'restore':
+        incoming, credentials = read_backup(request)
     with profiles.locked():
         doc = load()
         state = snapshot(doc)
         if request.get('revision') != state['revision']:
             raise ConfigError('配置已发生变化，请刷新列表后重试。')
+        if action == 'backup':
+            archive, counts = backup.create(doc, request.get('services', []), request.get('password'))
+            return dict(archive=archive.decode('ascii'), counts=counts)
+        if action == 'restore':
+            merged = backup.restore(incoming, credentials)
+            return dict(state=snapshot(merged), counts=backup.summary(incoming, credentials))
         if action == 'put':
             ref, value = request.get('ref'), request.get('value')
             if ref not in profiles.references(doc) or not isinstance(value, str):
@@ -91,8 +101,16 @@ def update(action, request):
         return snapshot(doc)
 
 
+def read_backup(request):
+    archive = request.get('archive')
+    if not isinstance(archive, str) or not archive.isascii():
+        raise ConfigError(backup_crypto.INVALID)
+    return backup.unpack(archive.encode('ascii'), request.get('password'), request.get('services'))
+
+
 class Server(ThreadingHTTPServer):
-    def __init__(self, port, *, guide=False):
+    def __init__(self, port, *, guide=False, shared=False):
+        self.shared = shared
         self.guide = guide
         self.package = onboarding.package()
         self.observation = session_check.Observation()
@@ -101,11 +119,27 @@ class Server(ThreadingHTTPServer):
         self.address = f'127.0.0.1:{self.server_port}'
         self.files = assets()
         self.code = secrets.token_urlsafe(18)
+        self.backup_code = None
+        self.backup_deadline = 0
         self.session = None
         self.deadline = time.monotonic() + IDLE
         self.timeout = 1
         self.closed = False
         self.guard = threading.Lock()
+
+    def issue_backup_code(self):
+        if not sys.stdout.isatty():
+            raise ConfigError('请在交互终端重新启动管理页。')
+        self.backup_code = secrets.token_urlsafe(12)
+        self.backup_deadline = time.monotonic() + 180
+        print('导出加密凭据备份的一次性确认码（3 分钟内有效） ', self.backup_code, flush=True)
+
+    def confirm_backup(self, code):
+        if (not self.backup_code or time.monotonic() >= self.backup_deadline
+                or not isinstance(code, str) or not code.isascii()
+                or not secrets.compare_digest(code, self.backup_code)):
+            raise ConfigError('备份确认码无效或已过期，请重新获取。')
+        self.backup_code = None
 
     def server_close(self):
         self.observation.close()
@@ -139,6 +173,10 @@ class Handler(BaseHTTPRequestHandler):
     def deny(self):
         self.respond(403, {'error': '访问码无效或会话已结束。'})
 
+    def authenticated(self):
+        session = self.server.session
+        return session and secrets.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + session)
+
     def do_GET(self):
         if self.headers.get_all('Host') != [self.server.address]:
             return self.deny()
@@ -156,7 +194,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.deny()
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= 262144:
+            limit = 262144
+            if self.path in ('/api/backup-preview', '/api/restore'):
+                if not self.authenticated():
+                    return self.deny()
+                limit += backup_crypto.LIMIT
+            if not 0 < length <= limit:
                 return self.respond(413, {'error': '请求大小超限。'})
             data = json.loads(self.rfile.read(length), object_pairs_hook=profiles.unique_object)
             if not isinstance(data, dict):
@@ -180,9 +223,8 @@ class Handler(BaseHTTPRequestHandler):
             server.code = None
             server.session = secrets.token_urlsafe(32)
             server.deadline = time.monotonic() + IDLE
-            return self.respond(200, {'session': server.session, 'guide': server.guide})
-        if not server.session or not secrets.compare_digest(
-                self.headers.get('Authorization', ''), 'Bearer ' + server.session):
+            return self.respond(200, {'session': server.session, 'guide': server.guide, 'shared':server.shared})
+        if not self.authenticated():
             return self.deny()
         if self.path != '/api/observe':
             server.deadline = time.monotonic() + IDLE
@@ -192,25 +234,39 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {})
         if self.path == '/api/list':
             return self.respond(200, snapshot(load()))
+        if self.path == '/api/backup-code':
+            server.issue_backup_code()
+            return self.respond(200, {})
+        if self.path == '/api/backup':
+            server.confirm_backup(data.get('code'))
+            return self.respond(200, update('backup', data))
+        if self.path == '/api/backup-preview':
+            return self.respond(200, backup.summary(*read_backup(data)))
+        if server.shared and self.path in ('/api/shared-list', '/api/shared-change'):
+            import shared_access
+            result = shared_access.snapshot() if self.path == '/api/shared-list' else shared_access.update(data)
+            return self.respond(200, result)
+        if server.shared and self.path not in ('/api/save', '/api/remove', '/api/put', '/api/restore'):
+            return self.respond(404, {})
         if self.path == '/api/overview':
             return self.respond(200, onboarding.overview(load(), server.package))
         if self.path in ('/api/connect', '/api/permissions', '/api/test', '/api/observe',
                          '/api/environment', '/api/verify'):
             return self.respond(200, onboarding.dispatch(server, self.path[5:], data))
-        if self.path in ('/api/save', '/api/remove', '/api/put', '/api/legacy'):
+        if self.path in ('/api/save', '/api/remove', '/api/put', '/api/legacy', '/api/restore'):
             server.observation.close()
             server.tested = None
             return self.respond(200, update(self.path[5:], data))
         self.respond(404, {})
 
 
-def serve(port, *, start=False, upgrade=False):
+def serve(port, *, start=False, upgrade=False, shared=False):
     if not sys.stdout.isatty():
         raise ConfigError('请在交互终端启动管理页，避免将访问码写进日志。')
     if not 1 <= port <= 65535:
         raise ConfigError('端口范围为 1 至 65535。')
     try:
-        server = Server(port, guide=start)
+        server = Server(port, guide=start, shared=shared)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             raise ConfigError(f'端口 {port} 已占用，请加 --port 指定空闲端口并同步调整 SSH 隧道。') from None

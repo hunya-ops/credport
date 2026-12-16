@@ -69,6 +69,17 @@ def hub_rules(*, setup):
 HUB_RULES = hub_rules(setup=True)
 HUB_STANDALONE_RULES = hub_rules(setup=False)
 HUB_BLOCKS = (HUB_RULES, HUB_STANDALONE_RULES, *(HUB_HEADER + block for block in BLOCKS))
+SHARED_RULES = """<!-- credport:begin shared-v1 -->
+## CredPort
+
+- 使用系统共享服务。先通过 credport MCP 的 resolve_target 查询目标身份。仅在用户明确授权联网且已启用时调用 verify_target。只读核验不证明写权限。
+- 用户另行授权的实际操作使用 `/usr/local/bin/credport shared` 的 git、api、deploy 或 project 子命令。用 --help 查看参数。部署按项目规则执行。
+- 未获授权、审批等待、目标不符或服务不可用时停止。禁止回退用户级程序或默认登录，不自行授权或更改权限，不索取密钥。连接检查用 `/usr/local/bin/credport shared status`。
+<!-- credport:end -->
+""".encode()
+SHARED_HUB_RULES = HUB_HEADER + SHARED_RULES.replace(b'credport MCP', b'call_mcp_tool (credport MCP)')
+BLOCKS += (SHARED_RULES,)
+HUB_BLOCKS += (SHARED_HUB_RULES,)
 
 
 def rule_version(block):
@@ -93,6 +104,10 @@ def installed_rules(before, found, content):
     if found is not None:
         return before.replace(found, content, 1)
     return (before + b'\n\n' if before else b'') + content
+
+
+def removed_rules(before, found):
+    return before.replace(b'\n\n' + found if b'\n\n' + found in before else found, b'', 1)
 
 
 def codex_file(root, action):
@@ -130,6 +145,8 @@ def configure(root, args):
     client = 'Codex' if codex else 'Antigravity Hub'
     action, dry_run = args.mode, args.dry_run
     path, before, found = codex_file(root, action) if codex else hub_file(root)
+    if found in (SHARED_RULES, SHARED_HUB_RULES):
+        raise ConfigError('当前客户端使用系统共享模式，请用 credport shared setup 管理。')
     # A rules-only refresh must not downgrade a managed MCP installation.
     content = RULES if codex else (HUB_RULES if found == HUB_RULES else HUB_STANDALONE_RULES)
     current = rule_version(content)
@@ -177,7 +194,7 @@ def configure(root, args):
             path.unlink()
             print('已移除 CredPort 规则。')
             return 0
-        after = before.replace(b'\n\n' + found if b'\n\n' + found in before else found, b'', 1)
+        after = removed_rules(before, found)
     mode = path.lstat().st_mode & 0o777 if before is not None else 0o600
     installer.publish(path, after, before, mode=mode)
     print(f'已安装规则 {current}，请新建 {client} 会话。' if action == 'install' else '已移除 CredPort 规则。')

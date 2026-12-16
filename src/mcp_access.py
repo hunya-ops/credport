@@ -255,7 +255,7 @@ def manage(args):
         print('已授权', service, target, entry['user'] or '', '本地匹配及远端只读核验' if args.verify else '本地匹配')
 
 
-def verify(service, binding):
+def verified_headers(service, binding):
     # Only fixed, non-redirecting HTTPS GETs. Never return the upstream response.
     if service == 'github':
         token = vault.read_token('github/github.com/' + binding['user'])
@@ -268,17 +268,23 @@ def verify(service, binding):
             raise ConfigError('GitHub 仓库不符。')
     elif service == 'cloudflare':
         token = vault.read_token(binding['token_ref'])
-        result = http_service.request_json('api.cloudflare.com', '/client/v4/zones/' + binding['zone_id'],
-                                           {'Authorization': 'Bearer ' + token})
+        headers = {'Authorization': 'Bearer ' + token}
+        result = http_service.request_json('api.cloudflare.com', '/client/v4/zones/' + binding['zone_id'], headers)
         zone = result.get('result')
         if (result.get('success') is not True or not isinstance(zone, dict)
                 or zone.get('id') != binding['zone_id'] or zone.get('name') != binding['root_domain']
                 or not isinstance(zone.get('account'), dict) or zone['account'].get('id') != binding['account_id']):
             raise ConfigError('Cloudflare Zone 或账户不符。')
-    elif service == 'gitlab':
-        http_service.call(REGISTRY['gitlab'].spec, 'project', binding, vault.read_token(binding['token_ref']))
     else:
         raise ConfigError('未知服务。')
+    return token, headers
+
+
+def verify(service, binding):
+    if service == 'gitlab':
+        http_service.call(REGISTRY['gitlab'].spec, 'project', binding, vault.read_token(binding['token_ref']))
+    else:
+        verified_headers(service, binding)
 
 
 def query(service, value, *, remote):
@@ -304,10 +310,14 @@ def query(service, value, *, remote):
             raise Denied('该目标不匹配已授权的 Zone。')
         if scope_fingerprint(service, binding) != policy.scopes[service, scope]:
             raise Denied('范围绑定已经改变，请在可信终端复核。')
+    if remote:
+        verify(service, binding)
+    return public_result(service, target, binding, remote)
+
+
+def public_result(service, target, binding, remote):
     fields = {'github': ('user', 'name', 'email'),
               'cloudflare': ('root_domain', 'zone_id'),
               'gitlab': ('profile', 'user_id', 'project_id')}
-    if remote:
-        verify(service, binding)
     return dict(service=service, target=target, verified=remote,
                 **{field: binding[field] for field in fields[service]})

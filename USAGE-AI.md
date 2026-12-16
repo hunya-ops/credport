@@ -1,8 +1,23 @@
 # CredPort Agent 操作指南
 
-本指南适用于 v0.6.0，支持 Codex 和 Antigravity Hub。给人的操作步骤见[用户指南](USAGE-USER.md)，安装包见[正式发行页](https://github.com/hunya-ops/credport/releases)。
+本指南适用于 v0.8.0，支持 Codex 和 Antigravity Hub。给人的操作步骤见[用户指南](USAGE-USER.md)，安装包见[正式发行页](https://github.com/hunya-ops/credport/releases)。
 
-**先判断当前任务。** 用户只问仓库身份、Zone 或项目时，直接按[目标查询](#目标查询)处理。仅在用户要求安装或升级时修改客户端配置。查询、远端核验、写入分别确认授权范围。
+## 使用系统共享库
+
+跨 Linux 用户共用凭据时遵循[共享模式](USAGE-USER.md#多个-agent-共用一台服务器)。使用共享 MCP 的 `resolve_target` 查询目标，只有用户明确授权联网且已启用时才调用 `verify_target`。操作命令使用系统程序的绝对路径，避免误用 PATH 中的旧版个人安装。
+
+| 任务 | 共享模式下的入口 |
+| --- | --- |
+| 检查系统服务 | `/usr/local/bin/credport shared status`，只检查连接与服务版本 |
+| 核对客户端接入 | `/usr/local/bin/credport shared setup codex --check` 或 `/usr/local/bin/credport shared setup antigravity --check`，已启用远端核验时附加 `--enable-verify` |
+| 拉取或推送 | `/usr/local/bin/credport shared git --repo 仓库URL -- git fetch origin`，推送前另行核对授权、分支和提交 |
+| API 与部署 | 按[精确授权](USAGE-USER.md#命令行授权与执行)使用 `shared api`、`shared project` 或 `shared deploy`。工作流触发成功后还要核对运行结果 |
+
+共享服务不可用、授权不足、审批等待或绑定异常时停止。禁止改用个人安装、切换用户、自行授权或要求用户提供备份密码。接入切换和共享库管理见[共享库维护](USAGE-USER.md#共享库维护)。
+
+## 使用用户级独立安装
+
+**先判断当前任务。** 用户只问仓库身份、Zone 或项目时，直接按[目标查询](#目标查询)处理。仅在用户要求安装、升级或卸载时修改客户端配置。查询、远端核验、写入分别确认授权范围。
 
 | 用户意图 | 应执行的操作 | 完成依据 |
 | --- | --- | --- |
@@ -11,6 +26,7 @@
 | 确认目标能否读取 | 明确允许联网且工具可用时调用 `verify_target` | 返回 `verified: true`，只证明这次读取成功 |
 | 推送、调用 API 或部署 | 复核目标、授权和项目约定，使用[对应 CLI](#执行已授权的操作) | 以实际命令结果为准，分别报告推送和上线状态 |
 | 升级已有程序 | [使用新版程序升级](#更新已有安装) | 核对版本，按原有接入方式复查，有冲突保留原文 |
+| 卸载当前用户的程序及客户端接入 | `credport uninstall --dry-run` 预览，`credport uninstall` 执行 | 默认保留映射、授权和密文。用户明确要求[清除数据](USAGE-USER.md#卸载-credport)时，由用户在可信终端确认 `--purge` |
 
 ## 安装和接入
 

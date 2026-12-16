@@ -2,14 +2,49 @@
 import json
 import os
 from pathlib import Path
+import pty
 import resource
 import secrets
+import select
 import subprocess
 import sys
 import tempfile
+import termios
 
 
 APP = Path(__file__).resolve().parents[1] / 'dist' / 'credport'
+
+
+def transfer(app, env, password, *args):
+    """Respond to hidden prompts on an isolated terminal, never pass a password in argv."""
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen([app, *args], cwd=env['HOME'], env=env, stdin=slave, stderr=slave,
+                              stdout=subprocess.PIPE, start_new_session=True) as proc:
+            try:
+                prompts = ['输入隐藏） ']
+                if args[0] == 'backup':
+                    prompts.append('再次输入备份密码 ')
+                for prompt in prompts:
+                    seen = b''
+                    while prompt.encode() not in seen:
+                        if not select.select([master], [], [], 10)[0]:
+                            sys.exit('Missing backup prompt')
+                        seen += os.read(master, 4096)
+                        if password in seen or len(seen) > 8192:
+                            sys.exit('Unexpected backup terminal output')
+                    if termios.tcgetattr(slave)[3] & termios.ECHO:
+                        sys.exit('Backup prompt was not hidden')
+                    os.write(master, password + b'\n')
+                output, _ = proc.communicate(timeout=35)
+                if proc.returncode or password in output:
+                    sys.exit(f'{args[0]} failed or echoed the password')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def main():
@@ -101,6 +136,39 @@ def main():
         if len(files) != 4 or any(f.stat().st_mode & 0o777 != 0o600 or value in f.read_bytes()
                                   or b'PRIVATE KEY' in f.read_bytes() for f in files):
             sys.exit('Unexpected vault contents')
+        archive = Path(root) / 'transfer.cpbak'
+        password = secrets.token_hex(24).encode()
+        transfer(app, env, password, 'backup', archive)
+        if archive.stat().st_mode & 0o777 != 0o600 or any(
+                marker in archive.read_bytes() for marker in (password, value, ephemeral.stdout, gh.encode())):
+            sys.exit('Unexpected backup file content or permissions')
+        destination = Path(root) / 'new-home'
+        destination.mkdir(mode=0o700)
+        migrated = dict(env, HOME=str(destination))
+        transfer(app, migrated, password, 'restore', archive, '--check')
+        if list(destination.iterdir()):
+            sys.exit('Backup check changed the destination')
+        transfer(app, migrated, password, 'restore', archive)
+        target = destination / '.config/credport'
+        if ((target / 'mcp.json').exists() or json.loads((target / 'profiles.json').read_bytes()) != ssh_fixture
+                or any((target / 'credentials' / f.name).read_bytes() == f.read_bytes() for f in files)):
+            sys.exit('Restore did not recreate host ciphertext or preserve mappings')
+        # Compare all four synthetic inputs in memory without printing or persisting them.
+        compare = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import profiles, vault
+values = {ref:vault.read_secret(ref) for ref in profiles.references(profiles.current())}
+assert len(values) == 4
+vault.STORE = Path(sys.argv[2])
+assert all(vault.read_secret(ref) == value for ref, value in values.items())
+"""
+        check = subprocess.run([sys.executable, '-I', '-c', compare, app, files[0].parent], env=migrated, cwd=destination,
+                               capture_output=True, timeout=35)
+        if check.returncode or check.stdout or check.stderr:
+            sys.exit('Restored credentials did not match')
+        print('PASS  encrypted backup, read-only check and re-encryption of four credentials in a fresh HOME')
         run('import', file, '--replace')
         # Prove a stored value reaches only the intended child, without printing it.
         import hashlib
@@ -178,6 +246,20 @@ mcp_server.serve(sys.stdin.buffer, sys.stdout, True)
             cwd=project)
         print('PASS  fresh install, both clients, discovery, cross-project routing and missing credentials')
         print('PASS  systemd-creds, rotation, single-key agent, ciphertext permissions, child injection')
+
+        policy = run('mcp', 'list')
+        run('uninstall', '--purge', '--dry-run')
+        run('uninstall')
+        if app.exists() or (config.parent / 'credport-mcp.pyz').exists():
+            sys.exit('Uninstall left an executable behind')
+        app = APP
+        run('install')
+        app = Path(root) / '.local/bin/credport'
+        if run('mcp', 'list') != policy:
+            sys.exit('Uninstall changed local grants')
+        run('cloudflare', 'run', '--domain', 'app.example.com', '--', '/usr/bin/python3', '-I', '-c', child,
+            cwd=project)
+        print('PASS  uninstall and reinstall preserve mappings, MCP grants and usable ciphertext')
 
 
 if __name__ == '__main__':

@@ -122,12 +122,9 @@ def store_secret(reference, secret, replace=False):
             os.unlink(temporary)
 
 
-def put(ref, raw, replace=False):
+def validate_secret(kind, raw):
     from agent import identity
-    from profiles import credential_kind, current
 
-    private_path(BASE, directory=True)
-    kind = credential_kind(current(), ref)
     if not 0 < len(raw) <= 65536:
         raise ConfigError('凭据必须为 1 到 65536 字节。')
     if kind == 'ssh_private_key':
@@ -139,4 +136,12 @@ def put(ref, raw, replace=False):
         raw = validate_token(raw).encode()
     else:
         raise CredentialError('不支持的凭据类型。')
-    store_secret(ref, raw, replace)
+    return raw
+
+
+def put(ref, raw, replace=False):
+    from profiles import credential_kind, current
+
+    private_path(BASE, directory=True)
+    kind = credential_kind(current(), ref)
+    store_secret(ref, validate_secret(kind, raw), replace)

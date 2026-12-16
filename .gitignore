@@ -2,6 +2,7 @@ __pycache__/
 .venv/
 dist/
 *.cred
+*.cpbak
 *.json
 !src/services/*.json
 .env*

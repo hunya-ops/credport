@@ -79,7 +79,7 @@ def failure(message):
     return dict(isError=True, content=[dict(type='text', text=message)])
 
 
-def call(params, enable_verify):
+def call(params, enable_verify, query=None):
     if params.keys() - {'name', 'arguments', '_meta'}:
         return failure('工具参数无效。')
     name = params.get('name')
@@ -91,14 +91,14 @@ def call(params, enable_verify):
             or args['service'] not in mcp_access.SERVICES):
         return failure('仅接受 service 和 target。')
     try:
-        data = mcp_access.query(args['service'], args['target'], remote=remote)
+        data = (query or mcp_access.query)(args['service'], args['target'], remote=remote)
     except mcp_access.Denied as error:
         return failure(str(error))
     except MappingAccessError:
         return failure('当前进程无法读取映射。请在可信终端核对权限，勿直接重新录入。')
     except (OSError, ConfigError, subprocess.TimeoutExpired):
         return failure('未能核验目标，请在可信终端检查授权、映射及依赖。')
-    if not remote:
+    if not remote and query is None:
         session_check.notify(data)
     return dict(isError=False, content=[dict(type='text', text=json.dumps(data, ensure_ascii=False))])
 
@@ -108,7 +108,8 @@ def error(code, message, request_id=None):
 
 
 class Session:
-    def __init__(self, enable_verify):
+    def __init__(self, enable_verify, query=None):
+        self.query = query
         self.enable_verify = enable_verify
         self.phase = 'new'
 
@@ -144,7 +145,7 @@ class Session:
         elif method == 'tools/list':
             result = dict(tools=[tool(False)] + ([tool(True)] if self.enable_verify else []))
         elif method == 'tools/call':
-            result = call(params, self.enable_verify)
+            result = call(params, self.enable_verify, self.query)
         else:
             return error(-32601, 'Method not found', rid)
         return dict(jsonrpc='2.0', id=rid, result=result)
@@ -154,8 +155,8 @@ def reject_constant(value):
     raise ValueError('Invalid JSON number')
 
 
-def serve(source, output, enable_verify=False):
-    session = Session(enable_verify)
+def serve(source, output, enable_verify=False, *, query=None):
+    session = Session(enable_verify, query)
     while line := source.readline(LIMIT + 1):
         if len(line) > LIMIT:
             while line and not line.endswith(b'\n'):

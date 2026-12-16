@@ -4,11 +4,82 @@
 
 第一次使用建议先跑通一个目标。例如，登记 `example.com`，只允许 Agent 查询 `app.example.com`，再用另一个子域验证拒绝行为。下面的账号、域名、仓库和 ID 都是示例，请换成自己的目标。
 
-[安装与配置](#安装与配置) · [目标授权与撤销](#目标授权与撤销) · [新会话验收](#新会话验收) · [日常命令](#日常命令) · [远端核验](#可选的远端核验) · [升级](#升级已安装的程序) · [迁移](#迁移到新服务器) · [排障](#排障)
+[安装与配置](#安装与配置) · [目标授权与撤销](#目标授权与撤销) · [新会话验收](#新会话验收) · [日常命令](#日常命令) · [远端核验](#可选的远端核验) · [升级](#升级已安装的程序) · [迁移](#迁移到新服务器) · [卸载](#卸载-credport) · [排障](#排障)
+
+## 多个 Agent 共用一台服务器
+
+先按[系统共享模式](README.md#系统共享模式)安装一次。需要 Linux、systemd 256+、systemd-sysusers、用户凭据服务和 Python 3.10+。合并 Codex 现有 TOML 配置需要 3.11+。使用 Git 时，Agent 用户需要 Git，服务账号需要 OpenSSH。
+
+### 共享库与客户端
+
+1. 管理员在可信终端运行 `sudo -Hu credport /usr/local/bin/credport shared ui`。远程管理先建立[SSH 隧道](README.md#从-mac-管理-linux-服务器)，隧道只做端口转发。打开管理页，进入「凭据管理」。
+2. **新安装**直接录入一次配置和凭据。**已有多份数据**时，先确定哪份为准。原用户可以直接用新版绝对路径 `/usr/local/bin/credport backup "$HOME/credport.cpbak"` 创建[加密备份](#加密备份与恢复)，无需更新旧程序。管理员在共享库点击「恢复备份」。同一服务的不同来源有冲突时会停止，请先核对。保留旧数据直到验收通过。
+3. 管理员打开「共享授权 → 授权」，填写以空格分隔的 Linux 用户名、服务和目标。组织仓库还需指定 GitHub 账号。默认仅允许本地身份查询。按需开启其他操作，在列表里分别核对和撤销。网页修改已有授权时先撤销再授权。管理员也可以用下面的命令完整替换。
+4. 在每个 Agent 所属用户的可信终端运行对应的接入命令。仅写入该客户端的受管规则与 MCP 配置。新接入不创建用户级程序、Hub 独立副本或第二份凭据库。
+
+```bash
+# 在 Codex 用户下
+/usr/local/bin/credport shared setup codex
+
+# 在 Antigravity 用户下
+/usr/local/bin/credport shared setup antigravity
+```
+
+已有标准接入时，先加 `--switch --dry-run` 预览，再加 `--switch` 切换。保留原用户级程序、密文和其他配置，遇到自定义同名配置则停止。旧程序可能仍在 PATH 前面，旧授权与凭据仍可被原用户使用。请检查手写规则和脚本中的旧路径。若需要 MCP 联网核验，接入时显式加 `--enable-verify`，并为该用户和目标授权 `verify`。
+
+重载客户端，在新会话核对 MCP 查询。用 `/usr/local/bin/credport shared status` 检查服务连接，用相同的 `shared setup` 命令加 `--check` 检查接入。确认两个 Agent 都能查询预期目标，未授权目标和操作均被拒绝。按原服务的官方指纹核对服务账号的 `/var/lib/credport/.ssh/known_hosts` 或系统 SSH 记录，之后再测试拉取。
+
+### 命令行授权与执行
+
+以下示例均使用虚构目标。管理员可以一次授权多个 Linux 用户，再为其中一个用户单独调整权限。`--replace` 完整替换该用户对该目标的授权。
+
+```bash
+sudo -Hu credport /usr/local/bin/credport shared grant github https://github.com/alice/site \
+  --agent codex --agent antigravity --allow git-read
+sudo -Hu credport /usr/local/bin/credport shared grant github https://github.com/alice/site \
+  --agent codex --replace --allow git-read --allow git-push \
+  --api GET '/repos/{owner}/{repo}/issues' --deploy publish.yml main
+sudo -Hu credport /usr/local/bin/credport shared list
+```
+
+Agent 使用同一系统程序。远端操作仍须用户授权。Git 在调用者的工作区执行，服务在核对实际 SSH 身份后只为已授权仓库建立 Git 连接。部署命令提交 GitHub Actions 的 workflow_dispatch 请求，请另行检查工作流结果。使用 Cloudflare Builds 的项目按项目规则推送到指定 Git 分支，由 Builds 触发部署。
+
+```bash
+/usr/local/bin/credport shared resolve github https://github.com/alice/site
+/usr/local/bin/credport shared git --repo https://github.com/alice/site -- git fetch origin
+/usr/local/bin/credport shared api github https://github.com/alice/site GET '/repos/{owner}/{repo}/issues'
+/usr/local/bin/credport shared deploy https://github.com/alice/site publish.yml main
+```
+
+| 权限 | 边界 |
+| --- | --- |
+| `--allow verify` | 只核验指定目标的远端读取权限 |
+| `--allow git-read`、`--allow git-push` | 按 GitHub.com 仓库区分读写。推送授权覆盖仓库各引用，分支保护交给 GitHub。推送可能触发部署 |
+| `--api METHOD PATH` | 精确匹配方法和路径。支持 GitHub 仓库信息及 issues、pulls、releases、commits、branches 下的路径，Cloudflare Zone 信息及 DNS 记录。DNS 请求使用登记的根域与 `/zones/{zone_id}/dns_records` 或具体记录路径。写操作允许调用者提供 JSON 对象，使用 `--data-file`。不接受任意 URL、查询串、重定向或通配符 |
+| `--deploy WORKFLOW REF` | 限定 GitHub.com 仓库、工作流文件名和分支或标签。工作流需要支持手动触发 |
+| `--allow project` | 限定 GitLab.com 配置，用 `shared project 配置名` 读取已绑定的项目 |
+
+服务使用独立的无登录账号 `credport`，数据位于 `/var/lib/credport/.config/credport`。本机进程可连接 `/run/credport.sock`，服务通过内核识别调用者 UID，核对用户名、目标、身份绑定和操作。**同一个 Linux 用户下的所有进程共用该用户的权限。** 不要向 Agent 开放服务账号的 sudo 权限或凭据目录。授权写接口前请确认能接受该接口允许的全部请求内容。服务不运行客户端提供的任意命令，也不提供获取令牌、私钥、任意 gh 或 Wrangler 命令的接口。
+
+撤销示例为 `sudo -Hu credport /usr/local/bin/credport shared revoke github https://github.com/alice/site --agent codex`。撤销从下一次请求生效，已建立的 Git 连接会继续。共享授权保存在 `shared.json`，与个人 MCP 授权分开，不进入加密备份。
+
+### 共享库维护
+
+| 任务 | 操作 |
+| --- | --- |
+| 确认正在使用哪个版本 | `/usr/local/bin/credport --version` 查看系统程序，`/usr/local/bin/credport shared status` 查看服务返回的版本。直接输入 `credport` 可能仍命中旧的个人安装 |
+| 轮换或备份凭据 | 运行 `sudo -Hu credport /usr/local/bin/credport shared ui`，确认页面显示「系统共享库」，在「凭据管理」中替换或备份。普通用户运行 `credport ui` 只管理个人库 |
+| 迁移整套共享库 | 旧机在共享管理页选择「加密备份」。新机安装系统服务，在共享管理页恢复。按新机实际的 Linux 用户重新授权并检查 SSH 主机信任记录 |
+| 升级程序 | 在管理员控制的目录核验新版单文件后，运行 `sudo ./credport shared upgrade`，再检查 `shared status` 并重载客户端 |
+| 暂停和恢复 | `sudo systemctl disable --now credport.socket` 停止接收新连接并保留数据。`sudo systemctl enable --now credport.socket` 恢复服务 |
+
+**接入排查。** 服务无法连接时，先在 Agent 所属用户的可信终端运行 `/usr/local/bin/credport shared status`。若终端正常而 Agent 失败，检查沙箱对 `/run/credport.sock` 的访问。若两边都失败，管理员检查 `systemctl status credport.socket`。服务可用但操作被拒绝时，检查用户名、UID、精确目标、操作和身份绑定。不要切换到旧程序重试。
+
+下文的安装、升级与卸载命令均针对用户级模式。
 
 ## 安装与配置
 
-使用 v0.6.0 时，在[下载安装](README.md#下载安装)后直接按[接入向导](README.md#在新服务器上接入-agent)操作。管理页支持查看接入状态、更新配置、管理授权、测试查询和联网核验。提示「已配置」只表示受管文件符合当前版本。
+使用 v0.6.0 或更高版本时，在[下载安装](README.md#下载安装)后直接按[接入向导](README.md#在新服务器上接入-agent)操作。管理页支持查看接入状态、更新配置、管理授权、测试查询和联网核验。提示「已配置」只表示受管文件符合当前版本。
 
 下文也提供命令行操作步骤。在可信终端运行以下命令，后文用 `credport` 指代当前用户的 `~/.local/bin/credport`。第一行只影响当前终端。
 
@@ -18,7 +89,7 @@ credport --version
 credport providers list
 ```
 
-同一台机器上的不同 Linux 用户各有一份配置。用哪个用户运行 Agent，就用哪个用户安装和录入。只有本地匹配需求时，先登记映射即可。需要使用凭据时再检查系统加解密能力。
+在用户级模式下，不同 Linux 用户各有一份配置。用哪个用户运行 Agent，就用哪个用户安装和录入。只有本地匹配需求时，先登记映射即可。需要使用凭据时再检查系统加解密能力。
 
 ### 录入第一项配置
 
@@ -214,7 +285,7 @@ credport gitlab call project --profile docs
 | 路径 | 内容 | 换机时怎么处理 |
 | --- | --- | --- |
 | `~/.config/credport/profiles.json` | 账号、邮箱、域名、服务 ID 和凭据引用等映射 | 私下导出和导入，不提交到仓库 |
-| `~/.config/credport/credentials/` | 主机和用户绑定的加密凭据，目录 0700、文件 0600 | 从可信来源重新录入，复制密文无法完成迁移 |
+| `~/.config/credport/credentials/` | 主机和用户绑定的加密凭据，目录 0700、文件 0600 | 用加密备份迁移，直接复制密文无法换机 |
 | `~/.config/credport/mcp.json` | 目标授权、查询范围、排除项与绑定摘要 | 在新机重新核对授权 |
 
 也可以在可信终端用 `credport doctor` 查看引用，按实际值运行 `credport put github/github.com/alice`，在隐藏提示中输入 Token。轮换时加 `--replace`。SSH 私钥仅通过标准输入传递，例如 `credport put ssh/github.com/alice < "$HOME/.ssh/id_ed25519"`，文件必须是可直接加载的无口令密钥。
@@ -223,7 +294,7 @@ credport gitlab call project --profile docs
 
 ## 升级已安装的程序
 
-使用 v0.6.0 的新程序包时，在可信终端运行 `./credport start --upgrade`，在「客户端接入」中逐个检查已用的客户端。若提示「更新接入配置」，核对文件后确认。重载运行中的服务，再次测试新会话。以下为纯命令行方式。
+使用 v0.6.0 或更高版本的程序包时，在可信终端运行 `./credport start --upgrade`，在「客户端接入」中逐个检查已用的客户端。若提示「更新接入配置」，核对文件后确认。重载运行中的服务，再次测试新会话。以下为纯命令行方式。
 
 按[下载步骤](README.md#下载安装)取得并校验新版程序。在运行到 `chmod 755 credport` 后，用以下命令替换下载脚本中的 `./credport install`。也可在已核验的源码包的 `dist/` 目录中执行。
 
@@ -240,7 +311,40 @@ credport gitlab call project --profile docs
 
 ## 迁移到新服务器
 
-关停旧机前，先确认可从可信来源恢复各 Token 和 SSH 私钥。无法恢复的凭据需在旧机可用时安排补发或轮换。
+### 加密备份与恢复
+
+在两台机器上用 `credport backup --help` 确认有备份功能。旧版可直接运行[校验过的新版单文件](README.md#下载安装)。备份需要系统 OpenSSL 3、支持 scrypt 的 Python 和约 128 MiB 的密钥派生内存。读取旧机凭据和在新机保存时还需要 systemd 256+ 及用户凭据服务。
+
+**网页操作**
+
+1. 在旧机的可信终端运行 `credport ui`，打开「凭据管理 → 加密备份」。选择服务，设置至少 12 个字符的专用强密码。
+2. 点击「获取确认码」，在启动管理页的终端查看 3 分钟内有效的一次性确认码。输入后下载 `.cpbak` 文件。通过 SSH 隧道操作时，文件会下载到浏览器所在的电脑。
+3. 在新机运行 `credport ui`，打开「凭据管理 → 恢复备份」。选择文件、输入密码，点击「校验备份」。核对服务和数量，选定要恢复的服务后点击「确认恢复」。
+
+**命令行操作**　旧机在隐藏提示中输入两次密码。输出文件权限为 0600，已存在的文件不会被覆盖。
+
+```bash
+credport backup "$HOME/credport.cpbak"
+```
+
+通过可信私有通道将备份传到新机，再在新机的目标用户下执行。第一条命令只校验文件并显示统计。
+
+```bash
+credport restore "$HOME/credport.cpbak" --check
+credport restore "$HOME/credport.cpbak"
+credport doctor
+```
+
+默认包含全部已配置的服务。备份和恢复都可以加 `--service github --service gitlab` 等参数缩小范围。文件上限为 8 MiB，超限时请按服务分开备份。
+
+- **核对数量。** 文件包含所选映射及其引用的已保存 Token 和 SSH 私钥。未录入项仅保留映射，已移除配置遗留的密文不在备份中。请核对缺项和本机权限。若密文无法解密，备份会停止。
+- **保管文件和密码。** 使用独立的随机长密码，将密码和备份分开保管。密码丢失无法找回。只恢复可信来源的文件。不要把备份、密码或确认码发给 Agent。
+- **保护新机数据。** 恢复会保留已有配置，允许补齐内容相同的映射。遇到配置冲突或任何对应凭据文件时，整次操作停止。可单独选择无冲突的服务。新机会逐项重新加密并解密核对，校验过程不联网。
+- **确认新机可用。** 备份不含 MCP 授权、客户端配置或 SSH 主机信任记录。新机已有的授权会保留，请核对并按需授权，检查 SSH 主机指纹，完成[新会话验收](#新会话验收)。确认新机能完成所需操作后再停用旧机。
+
+### 仅迁移映射
+
+无需迁移凭据时可继续使用 `export` 和 `import`。如需在新机使用密钥，请先确认能从可信来源恢复。
 
 **旧机**　校验后导出到新文件，默认权限为 0600，已有同名文件时拒绝覆盖。
 
@@ -259,6 +363,25 @@ credport export "$HOME/credport-profiles.json"
 ```
 
 若新机已有映射，先另行导出备份。`import --replace` 会整体替换映射并保留密文。按检查结果恢复凭据，逐项授权并[验证新会话](#新会话验收)。确认新机可以完成所需操作后再停用旧机。
+
+## 卸载 CredPort
+
+关闭管理页服务，在安装时使用的 Linux 用户和同一 `CODEX_HOME` 下打开可信终端。按需要选择一条命令。
+
+| 要做什么 | 命令 |
+| --- | --- |
+| 只预览卸载范围 | `credport uninstall --dry-run` |
+| 卸载，保留数据以便重新安装 | `credport uninstall` |
+| 预览卸载及数据清除范围 | `credport uninstall --purge --dry-run` |
+| 卸载并清除本机数据 | `credport uninstall --purge`，在交互终端输入 `PURGE` 确认 |
+
+已安装的版本低于 v0.7.0，或已卸载程序、想再清除数据时，可用[已校验的新版单文件](README.md#下载安装)直接执行 `./credport uninstall` 并按需加参数，无需先安装或升级。
+
+默认移除 `~/.local/bin/credport`、安装时创建的 `gh-repo` 和 `cf-domain` 链接、Codex 和 Hub 的受管规则、标准 MCP 服务条目及 Hub 程序副本。其他规则和服务保留。遇到改过的规则、同名冲突或无法安全解析的配置时，会在写入前停止。请核对提示中的文件后重试。若只想断开某个客户端，见[停用接入](#停用接入)。
+
+**默认保留的授权在重装后仍可生效。** `--purge` 会删除[本机映射、MCP 授权和加密凭据](#凭据和数据存放)，包括已移除映射的密文。此操作无法撤销。输入其他内容会取消整个卸载。自行导出的文件、备份和其他用户的数据会保留。
+
+卸载后请重启已接入的客户端，按需撤销客户端内的工具审批。清除本机数据不会撤销服务商处的 Token 或 SSH 公钥。
 
 ## 排障
 

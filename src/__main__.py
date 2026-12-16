@@ -19,6 +19,15 @@ from runtime import ConfigError, VERSION
 import vault
 
 
+def hidden(prompt):
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except (EOFError, getpass.GetPassWarning):
+            raise ConfigError('无法安全隐藏输入，已停止。') from None
+
+
 def put(ref, replace):
     kind = profiles.credential_kind(profiles.current(), ref)
     vault.private_path(profiles.BASE, directory=True)
@@ -27,12 +36,7 @@ def put(ref, replace):
     if sys.stdin.isatty():
         if kind == 'ssh_private_key':
             raise ConfigError('请从可信来源经标准输入管道传入 SSH 私钥。')
-        with warnings.catch_warnings():
-            warnings.simplefilter('error', getpass.GetPassWarning)
-            try:
-                raw = getpass.getpass('Token（输入隐藏） ').encode()
-            except (EOFError, getpass.GetPassWarning):
-                raise ConfigError('无法安全隐藏输入，已停止。') from None
+        raw = hidden('Token（输入隐藏） ').encode()
     else:
         raw = sys.stdin.buffer.read(65537)
     with profiles.locked():
@@ -50,9 +54,13 @@ def main():
         return commands.execute(REGISTRY[argv[0]], argv[1:], 'credport ' + argv[0])
 
     os.umask(0o077)
+    if argv[:1] == ['shared']:
+        import shared
+        return shared.main(argv[1:])
     parser = commands.Parser(prog='credport', description='按目标选择身份。映射可迁移，凭据在本机加密。')
     parser.add_argument('--version', action='version', version=f'credport {VERSION}')
     actions = parser.add_subparsers(dest='action', required=True, metavar='命令')
+    actions.add_parser('shared', help='跨 Linux 用户共用同一份程序、映射和凭据，按目标授权')
     for key, provider in REGISTRY.items():
         alias = f'，等同 {provider.alias}' if provider.alias else ''
         actions.add_parser(key, help=f'{provider.title} 操作{alias}')
@@ -88,6 +96,10 @@ def main():
         setup.add_argument('--aliases', action='store_true', help='补齐命令链接 ' + '、'.join(ALIASES))
         if action == 'upgrade':
             setup.add_argument('--dry-run', action='store_true', help='只检查版本和目标，不写入文件')
+    remove = actions.add_parser('uninstall', allow_abbrev=False, help='卸载程序和客户端接入，默认保留数据',
+                                description='移除当前用户的 CredPort、命令链接、受管规则和 MCP 服务。')
+    remove.add_argument('--dry-run', action='store_true', help='预览卸载范围，不写入文件')
+    remove.add_argument('--purge', action='store_true', help='同时删除本机映射、MCP 授权和加密凭据，需在终端确认')
     actions.add_parser('example', help='输出虚构的映射样例')
     export = actions.add_parser('export', help='仅导出映射，绝不导出凭据')
     export.add_argument('--legacy', action='store_true', help='从旧版 accounts.json 和 domains.json 读取')
@@ -96,6 +108,13 @@ def main():
     restore = actions.add_parser('import', help='校验并导入映射')
     restore.add_argument('path', type=Path)
     restore.add_argument('--replace', action='store_true', help='替换现有映射，保留凭据')
+    for action, label in [('backup', '用密码加密备份映射和已保存的凭据'),
+                          ('restore', '恢复加密备份，不覆盖已有凭据')]:
+        transfer = actions.add_parser(action, help=label, description=label + '。不含 MCP 授权。', allow_abbrev=False)
+        transfer.add_argument('path', type=Path, help='加密备份文件（.cpbak）')
+        transfer.add_argument('--service', action='append', choices=REGISTRY, help='可重复指定，默认全部服务')
+        if action == 'restore':
+            transfer.add_argument('--check', action='store_true', help='只校验备份并显示统计，不写入本机')
     secret = actions.add_parser('put', help='从隐藏提示或标准输入导入一条凭据')
     secret.add_argument('reference', help='doctor 列出的凭据引用')
     secret.add_argument('--replace', action='store_true', help='替换已存在的凭据')
@@ -119,8 +138,19 @@ def main():
         import installer
         installer.install(Path(sys.argv[0]).resolve(), upgrade=args.action == 'upgrade',
                           aliases=args.aliases, dry_run=getattr(args, 'dry_run', False))
+    elif args.action == 'uninstall':
+        import uninstaller
+        uninstaller.run(purge=args.purge, dry_run=args.dry_run)
     elif args.action == 'example':
         print(json.dumps({'version': 1, **{key: p.example for key, p in REGISTRY.items()}}, indent=2))
+    elif args.action in ('backup', 'restore'):
+        import backup
+        if not sys.stdin.isatty():
+            raise ConfigError('请在可信交互终端输入备份密码。')
+        password = hidden('备份密码（至少 12 个字符，输入隐藏） ')
+        if args.action == 'backup' and password != hidden('再次输入备份密码 '):
+            raise ConfigError('两次输入的备份密码不一致。')
+        backup.run(args, password)
     elif args.action == 'export':
         if args.check == bool(args.path):
             parser.error('请选择输出路径或 --check 其中一项。')

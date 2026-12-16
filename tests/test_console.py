@@ -73,7 +73,8 @@ class Console(unittest.TestCase):
     def test_authentication(self):
         code = self.server.code
         self.request('list', expected=403)
-        for action in ('overview', 'connect', 'permissions', 'test', 'observe', 'environment', 'verify'):
+        for action in ('overview', 'connect', 'permissions', 'test', 'observe', 'environment', 'verify',
+                       'backup-code', 'backup', 'backup-preview', 'restore'):
             self.request(action, expected=403)
         self.request('login', {'code': code}, expected=403, Origin='https://example.com')
         self.request('login', {'code': code}, expected=403, Host='other.test')
@@ -88,6 +89,28 @@ class Console(unittest.TestCase):
         self.login()
         self.server.deadline = time.monotonic() - 1
         self.request('list', expected=403)
+
+    def test_shared_admin_is_separate_and_checks_revisions(self):
+        self.request('shared-list', expected=403)
+        self.register()
+        self.request('shared-list', expected=404)
+        self.request('shared-change', expected=404)
+        self.server.shared = True
+        self.request('connect', expected=404)
+        self.request('permissions', expected=404)
+        initial = self.request('shared-list')
+        change = dict(mode='grant', agents=['fixture'], service='github', target=self.repo,
+                      allow=['git-read'], revision=initial['revision'])
+        with patch('shared_access.pwd') as pwd:
+            pwd.getpwnam.return_value.pw_uid = 61220
+            pwd.getpwuid.return_value.pw_name = 'fixture'
+            self.request('shared-change', dict(change, allow=['run']), expected=400)
+            current = self.request('shared-change', change)
+            self.assertEqual(current['grants'][0]['allow'], ['git-read'])
+            self.request('shared-change', dict(change, mode='revoke'), expected=400)
+            removed = self.request('shared-change', dict(change, mode='revoke', revision=current['revision']))
+            self.assertEqual(removed['grants'], [])
+        self.assertFalse(mcp_access.POLICY.exists())
 
     def test_metadata_and_conflicts(self):
         create = dict(revision=self.login(), service='github', values=self.alice)
@@ -153,6 +176,48 @@ class Console(unittest.TestCase):
         self.assertFalse(value in json.dumps(self.request('list')))
         self.assertFalse(value in profiles.CONFIG.read_text())
         self.request('read', expected=404)
+
+    def test_backup_requires_fresh_terminal_confirmation_and_restores_only_ciphertext(self):
+        empty = self.login()
+        saved = self.request('save', dict(revision=empty, service='gitlab',
+                                        values=dict(profile='docs', user_id='42', project_id='88')))
+        password = secrets.token_hex(24)
+        value = secrets.token_hex(32).encode()
+        request = dict(revision=saved['revision'], services=['gitlab'], password=password)
+        with patch.object(vault, 'read_secret', return_value=value) as read:
+            self.request('backup', request, expected=400)
+            with patch('console.sys.stdout') as terminal:
+                terminal.isatty.return_value = False
+                self.request('backup-code', expected=400)
+                terminal.isatty.return_value = True
+                self.assertEqual(self.request('backup-code'), {})
+                request['code'] = self.server.backup_code
+                self.server.backup_deadline = 0
+                self.request('backup', request, expected=400)
+                self.request('backup-code')
+                self.request('backup', request, expected=400)
+                request['code'] = self.server.backup_code
+            read.assert_not_called()
+            result = self.request('backup', request)
+            self.request('backup', request, expected=400)
+            read.assert_called_once()
+        for secret in (value.decode(), request['code'], password, 'docs'):
+            self.assertNotIn(secret, json.dumps(result))
+        self.request('remove', dict(revision=saved['revision'], service='gitlab', key='docs'))
+        transfer = dict(archive=result['archive'], password=password, revision=empty)
+        self.request('backup-preview', dict(transfer, password=password+'x'), expected=400)
+        self.assertEqual(self.request('backup-preview', transfer), result['counts'])
+        self.assertFalse(vault.STORE.exists())
+        with patch.object(vault, 'encrypt', return_value=b'ciphertext') as encrypt:
+            self.request('restore', dict(transfer, revision='stale'), expected=400)
+            encrypt.assert_not_called()
+            restored = self.request('restore', dict(transfer, services=['gitlab']))
+            self.assertNotIn(value.decode(), json.dumps(restored))
+            ref = restored['state']['rows'][0]['credentials'][0]['ref']
+            encrypt.assert_called_once_with(ref, value)
+            self.assertEqual((vault.STORE / vault.credential_name(ref)).read_bytes(), b'ciphertext')
+            self.assertFalse(mcp_access.POLICY.exists())
+            self.assertEqual(self.request('list'), restored['state'])
 
     def client(self, name):
         info = next(c for c in self.request('overview')['clients'] if c['id'] == name)

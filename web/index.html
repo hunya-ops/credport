@@ -36,8 +36,20 @@
       <button id="refresh">刷新</button>
     </div>
     <p id="notice" role="status"></p>
+    <section id="sharedAccess" hidden>
+      <div class="bar tools"><h1>共享授权</h1><button class="primary" id="grantAccess">＋ 授权</button></div>
+      <div class="step" id="grants"></div>
+    </section>
     <section id="accounts">
-    <div class="bar tools"><h1>凭据管理</h1><button class="primary" id="add">＋ 添加配置</button></div>
+    <div class="bar tools">
+      <h1>凭据管理</h1>
+      <div class="bar small">
+        <button id="backup" hidden>加密备份</button>
+        <button id="restore">恢复备份</button>
+        <button class="primary" id="add">＋ 添加配置</button>
+      </div>
+    </div>
+    <p id="transferResult" role="status" hidden></p>
     <div class="bar tools">
       <nav id="tabs" aria-label="按服务筛选"></nav>
       <input id="search" type="search" placeholder="搜索配置" aria-label="搜索配置">

@@ -1,5 +1,5 @@
 """Plan all changes before publishing a client configuration. No target or client permissions are granted."""
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -20,7 +20,7 @@ from runtime import ConfigError, VERSION
 class Change:
     path: Path
     before: bytes | None
-    after: bytes
+    after: bytes | None
     mode: int = 0o600
 
     @property
@@ -106,10 +106,10 @@ def rollback(written):
         except (OSError, ConfigError):
             conflicts.append(str(change.path))
     if conflicts:
-        raise ConfigError('接入中断，以下文件未能自动恢复，请核对：' + '、'.join(conflicts)) from None
+        raise ConfigError('操作中断，以下文件未能自动恢复，请核对：' + '、'.join(conflicts)) from None
 
 
-def apply(changes, server):
+def apply(changes, server, *, verify=False):
     written = []
     try:
         def publish(item):
@@ -120,7 +120,10 @@ def apply(changes, server):
                 raise ConfigError(f'{item.path} 在接入过程中发生变化，请重新检查。')
         for item in changes[:-1]:
             publish(item)
-        mcp_client.probe(server)
+        if verify:
+            mcp_client.probe(server, verify=True)
+        else:
+            mcp_client.probe(server)
         publish(changes[-1])
     except (Exception, KeyboardInterrupt):
         rollback(written)
@@ -135,14 +138,21 @@ def revision(changes):
     return digest.hexdigest()
 
 
-def connect(client, data, *, preview=None):
-    changes, _ = plan(client, data)
+@contextmanager
+def locked_directories(directories, *, create=False):
     with ExitStack() as locks:
-        for directory in sorted({c.path.parent for c in changes}):
-            directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+        for directory in sorted(set(directories)):
+            if create:
+                directory.mkdir(parents=True, mode=0o700, exist_ok=True)
             fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
             locks.callback(os.close, fd)
             fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+
+
+def connect(client, data, *, preview=None):
+    changes, _ = plan(client, data)
+    with locked_directories((c.path.parent for c in changes), create=True):
         # Re-evaluate under the same directory locks used by install and agent install.
         changes, server = plan(client, data)
         if preview is not None and revision(changes) != preview:
