@@ -1,6 +1,6 @@
 # CredPort 用户指南
 
-[返回首页](README.md) · [给 Agent 的操作指南](USAGE-AI.md) · [下载 v0.5.3](https://github.com/hunya-ops/credport/releases/tag/v0.5.3)
+[返回首页](README.md) · [给 Agent 的操作指南](USAGE-AI.md) · [发行版本](https://github.com/hunya-ops/credport/releases)
 
 第一次使用建议先跑通一个目标。例如，登记 `example.com`，只允许 Agent 查询 `app.example.com`，再用另一个子域验证拒绝行为。下面的账号、域名、仓库和 ID 都是示例，请换成自己的目标。
 
@@ -8,7 +8,9 @@
 
 ## 安装与配置
 
-先按[下载安装](README.md#下载安装)在 Linux 服务器上安装程序。在可信终端运行以下命令，后文用 `credport` 指代当前用户的 `~/.local/bin/credport`。第一行只影响当前终端。
+使用 v0.6.0 时，在[下载安装](README.md#下载安装)后直接按[接入向导](README.md#在新服务器上接入-agent)操作。管理页支持查看接入状态、更新配置、管理授权、测试查询和联网核验。提示「已配置」只表示受管文件符合当前版本。
+
+下文也提供命令行操作步骤。在可信终端运行以下命令，后文用 `credport` 指代当前用户的 `~/.local/bin/credport`。第一行只影响当前终端。
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -73,6 +75,10 @@ Hub 2.40.1 的终端沙箱可以写入 `~/.local/bin`。因此一键接入会在
 
 ## 目标授权与撤销
 
+在「客户端接入」的第 2 步，勾选所需账号、Zone 或 GitLab 项目，点击「保存选择」核对变更。取消勾选可以撤销范围，单独授权的目标仍然有效。「指定仓库或域名」可用于授权单个目标或从已有范围排除它。排除会持续生效，直至明确地对该目标单独授权。
+
+绑定有变动时先核对新身份，范围可用「更新绑定」。对于精确目标，请先撤销再重新授权。撤销目标会一并收回其远端核验权限。移除配置不会自动清除授权记录。页面不会替你批准客户端弹窗，也不会为 Agent 开启远端核验。
+
 ### 一次选定账号和 Zone
 
 从 v0.5.0 开始，可以让 Agent 在本机查询指定 GitHub.com 个人账号名下的仓库，以及匹配指定 Cloudflare Zone 的域名。先核对 `credport --version`。使用 v0.4.0 时请按下节逐项授权。范围不允许联网核验、读取密钥或执行写操作。
@@ -114,7 +120,16 @@ credport mcp list
 
 ## 新会话验收
 
-先检查对应客户端的 `--check` 输出是否显示本机握手通过、发现 `resolve_target`。初始授权数为零时握手也能通过。完成目标授权后，在新会话中用自然语言提问并查看工具记录。
+在第 3 步输入目标并点击「测试查询」。页面会用为该客户端安装的服务实际查询一次，核对身份。GitHub 示例仓库仅用于本地匹配，核验 API 时请换成真实仓库。
+
+本地成功后，在 3 分钟内把页面生成的问题发到客户端新会话。页面通过当前用户目录内的临时 Unix 套接字接收一个字节的通知，只匹配相同程序入口、版本和查询结果。测试本身不会触发通知。该信号不能鉴别调用者或证明模型回答正确，仍需核对新会话中的工具记录和答案。若超时，检查客户端是否已重新加载服务、是否等待审批，再点「测试查询」。无法自动检测时可直接核对客户端的工具记录。
+
+用终端时，单独的 `--check` 检查配置与握手，零授权时也能通过。要验证具体目标，在已获得查询授权后运行以下命令。未授权、绑定变化或返回身份不符都会以非零状态退出。
+
+```bash
+credport agent setup antigravity --check --service github --target https://github.com/alice/site
+credport agent setup codex --check --service cloudflare --target app.example.com
+```
 
 | 你可以这样问 | 预期结果 |
 | --- | --- |
@@ -126,7 +141,9 @@ credport mcp list
 
 ### 可选的远端核验
 
-只有想让 Agent **联网确认目标可读**时才需要。默认 `resolve_target` 不解密凭据。启用 `verify_target` 需要同时满足下面两项。
+**自己核验一次**　管理页第 3 步通过本地查询后，点击「核验 API 读取」或 GitHub 的「核验 SSH 登录」，确认目标和联网操作。需要已保存对应密钥。API 只调用固定的只读接口，SSH 检查登录账号。结果不证明写入或推送权限，也不改变 Agent 授权。
+
+**允许 Agent 核验**　默认 `resolve_target` 不解密凭据。启用 `verify_target` 需要同时满足下面两项。
 
 1. 在可信终端确认绑定，为具体目标增加只读核验授权。已有本地授权时可用 `credport mcp grant cloudflare app.example.com --verify --replace`。
 2. 在客户端对应的 CredPort 服务启动参数末尾追加 `--enable-verify`，重新加载服务。保留原有程序路径和其他参数。客户端可能还会请求单独审批。自定义后需手动维护这项服务配置。
@@ -205,6 +222,8 @@ credport gitlab call project --profile docs
 请勿把明文写入命令参数、项目、聊天或日志。页面不提供已保存密钥的查看功能。本机 root 或已控制当前用户的程序仍可使用这些凭据。
 
 ## 升级已安装的程序
+
+使用 v0.6.0 的新程序包时，在可信终端运行 `./credport start --upgrade`，在「客户端接入」中逐个检查已用的客户端。若提示「更新接入配置」，核对文件后确认。重载运行中的服务，再次测试新会话。以下为纯命令行方式。
 
 按[下载步骤](README.md#下载安装)取得并校验新版程序。在运行到 `chmod 755 credport` 后，用以下命令替换下载脚本中的 `./credport install`。也可在已核验的源码包的 `dist/` 目录中执行。
 

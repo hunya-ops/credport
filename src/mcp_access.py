@@ -179,6 +179,37 @@ def save(policy):
             path.unlink(missing_ok=True)
 
 
+def change_scope(policy, service, name, *, adding, replace=False):
+    key = service, name
+    if adding:
+        digest = scope_fingerprint(service, registered_scope(service, name))
+        if key in policy.scopes and policy.scopes[key] != digest and not replace:
+            raise ConfigError('范围绑定已改变。核对后用 --replace 更新。')
+        policy.scopes[key] = digest
+    elif policy.scopes.pop(key, None) is None:
+        raise ConfigError('该范围没有授权。')
+
+
+def change_target(policy, service, target, *, adding, user=None, verify=False, replace=False):
+    key = service, target
+    if not adding:
+        removed = policy.grants.pop(key, None)
+        if policy.covering_scope(service, target) and key not in policy.excluded:
+            # Revoking an exact grant must not silently reopen it via a broader scope.
+            policy.excluded.add(key)
+        elif removed is None:
+            raise ConfigError('该目标没有 MCP 授权。')
+        return
+    binding = lookup(service, target, user)
+    entry = dict(service=service, target=target, user=binding.get('user'),
+                 binding=fingerprint(binding), verify=verify)
+    if key in policy.grants and policy.grants[key] != entry and not replace:
+        raise ConfigError('已有授权与本次身份或权限不同，请核对后用 --replace 更新。')
+    policy.grants[key] = entry
+    policy.excluded.discard(key)
+    return entry
+
+
 def manage_scopes(args):
     keys = [(service, normalize_scope(service, value)) for service in ('github', 'cloudflare')
             for value in (getattr(args, service) or [])]
@@ -187,15 +218,8 @@ def manage_scopes(args):
     adding = args.mode == 'grant-scope'
     with profiles.locked():
         policy = read_policy()
-        for key in keys:
-            service, name = key
-            if adding:
-                digest = scope_fingerprint(service, registered_scope(service, name))
-                if key in policy.scopes and policy.scopes[key] != digest and not args.replace:
-                    raise ConfigError('范围绑定已改变。核对后用 --replace 更新。')
-                policy.scopes[key] = digest
-            elif policy.scopes.pop(key, None) is None:
-                raise ConfigError('该范围没有授权。')
+        for service, name in keys:
+            change_scope(policy, service, name, adding=adding, replace=adding and args.replace)
         if not args.dry_run:
             save(policy)
     for service, name in keys:
@@ -218,27 +242,15 @@ def manage(args):
         return
     service = args.service
     target = normalize(service, args.target)
-    key = service, target
     with profiles.locked():
         policy = read_policy()
-        entries = policy.grants
         if args.mode == 'revoke':
-            removed = entries.pop(key, None)
-            if policy.covering_scope(service, target) and key not in policy.excluded:
-                # Revoking an exact grant must not silently reopen it via a broader scope.
-                policy.excluded.add(key)
-            elif removed is None:
-                raise ConfigError('该目标没有 MCP 授权。')
+            change_target(policy, service, target, adding=False)
             save(policy)
             print('已撤销', service, target)
             return
-        binding = lookup(service, target, args.user)
-        entry = dict(service=service, target=target, user=binding.get('user'),
-                     binding=fingerprint(binding), verify=args.verify)
-        if key in entries and entries[key] != entry and not args.replace:
-            raise ConfigError('已有授权与本次身份或权限不同，请核对后用 --replace 更新。')
-        entries[key] = entry
-        policy.excluded.discard(key)
+        entry = change_target(policy, service, target, adding=True, user=args.user,
+                              verify=args.verify, replace=args.replace)
         save(policy)
         print('已授权', service, target, entry['user'] or '', '本地匹配及远端只读核验' if args.verify else '本地匹配')
 

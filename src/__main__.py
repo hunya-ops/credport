@@ -9,6 +9,7 @@ import sys
 import warnings
 
 import agent_rules
+import mcp_access
 import commands
 from diagnostics import doctor
 import mcp_server
@@ -65,6 +66,8 @@ def main():
     options = connect.add_mutually_exclusive_group()
     options.add_argument('--dry-run', action='store_true', help='预览将变更的文件，不写入')
     options.add_argument('--check', action='store_true', help='只检查已安装的文件和 MCP 握手，不写入')
+    connect.add_argument('--service', choices=mcp_access.SERVICES, help='配合 --check 和 --target 实测本地查询')
+    connect.add_argument('--target', help='要通过客户端对应 MCP 程序查询的目标')
     check = modes.add_parser('doctor', help='检查映射读取、密文权限、加解密能力和 GitHub SSH 主机记录')
     check.add_argument('--json', action='store_true', help='只输出汇总状态，不列出账号和凭据引用')
     for mode, label in [('install', '安装规则'), ('status', '检查规则'), ('uninstall', '移除规则')]:
@@ -74,8 +77,11 @@ def main():
             rule.add_argument('--dry-run', action='store_true', help='预览变更，不写入文件')
         else:
             rule.set_defaults(dry_run=False)
-    ui = actions.add_parser('ui', help='在本机启动凭据管理页面')
-    ui.add_argument('--port', type=int, default=8743, help='本地端口，默认 8743')
+    for action, label in [('start', '安装并打开本机接入向导'), ('ui', '启动本机管理页面')]:
+        ui = actions.add_parser(action, help=label)
+        ui.add_argument('--port', type=int, default=8743, help='本地端口，默认 8743')
+        if action == 'start':
+            ui.add_argument('--upgrade', action='store_true', help='用当前程序包升级已安装的版本')
     for action, label in [('install', '安装到 ~/.local/bin，不覆盖已有命令'),
                           ('upgrade', '用当前程序包更新 ~/.local/bin/credport')]:
         setup = actions.add_parser(action, help=label, description=label)
@@ -102,10 +108,13 @@ def main():
     if args.action == 'agent':
         if args.mode == 'doctor':
             return doctor(agent=True, as_json=args.json)
+        if args.mode == 'setup' and (args.service is not None or args.target is not None):
+            if not (args.check and args.service and args.target):
+                parser.error('实测目标需要同时指定 --check、--service 和 --target。')
         return agent_rules.run(args)
-    if args.action == 'ui':
+    if args.action in ('start', 'ui'):
         import console
-        return console.serve(args.port)
+        return console.serve(args.port, start=args.action == 'start', upgrade=getattr(args, 'upgrade', False))
     if args.action in ('install', 'upgrade'):
         import installer
         installer.install(Path(sys.argv[0]).resolve(), upgrade=args.action == 'upgrade',

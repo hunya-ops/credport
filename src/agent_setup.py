@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from dataclasses import dataclass
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -126,8 +127,41 @@ def apply(changes, server):
         raise
 
 
-def report(client):
+def revision(changes):
+    digest = hashlib.sha256()
+    for item in changes:
+        for value in (os.fsencode(item.path), item.before, item.after, str(item.mode).encode()):
+            digest.update(b'-' if value is None else hashlib.sha256(value).digest())
+    return digest.hexdigest()
+
+
+def connect(client, data, *, preview=None):
+    changes, _ = plan(client, data)
+    with ExitStack() as locks:
+        for directory in sorted({c.path.parent for c in changes}):
+            directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+            fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+            locks.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        # Re-evaluate under the same directory locks used by install and agent install.
+        changes, server = plan(client, data)
+        if preview is not None and revision(changes) != preview:
+            raise ConfigError('客户端配置已变更，请刷新后重新核对。')
+        apply(changes, server)
+    return client != 'codex' and changes[-2].needed and not changes[-1].needed
+
+
+def check(server, service, target):
+    if service not in mcp_access.SERVICES:
+        raise ConfigError('请选择要查询的服务。')
+    result = mcp_access.query(service, target, remote=False)
+    mcp_client.probe(server, expected=result)
+    return result
+
+
+def report(client, tested=False):
     print('本机 MCP 握手通过，已发现 resolve_target。尚未检查客户端加载和审批状态。')
+    print('目标查询  ' + ('本机实测通过' if tested else '尚未实测。运行 credport ui 选择授权并验证新会话。'))
     result, _, _ = diagnostics.inspect_environment()
     print('本地映射  ' + diagnostics.LABELS[result['mapping']])
     print('systemd 用户凭据服务  ' + diagnostics.LABELS[result['systemd_creds']])
@@ -142,7 +176,7 @@ def report(client):
     else:
         print(f'当前进程可见的 MCP 目标授权数  {len(policy.grants)}，本地查询范围数  {len(policy.scopes)}')
         if not policy.grants and not policy.scopes:
-            print('请用户在可信终端核对映射后，用 credport mcp grant 或 grant-scope 授权。')
+            print('尚无可查询目标。请在管理页「客户端接入」选择查询范围，或用 mcp grant 或 grant-scope 授权。')
     if client != 'codex':
         print('Hub v4 常驻规则适用于所有项目。新建交互会话，首次查询仅审批 credport/resolve_target。')
     else:
@@ -164,18 +198,12 @@ def run(args):
     if args.check:
         if any(item.needed for item in changes):
             raise ConfigError('接入尚未完成，本次检查未写入文件。请在可信终端运行 setup。')
-        mcp_client.probe(server)
+        if args.target:
+            check(server, args.service, args.target)
+        else:
+            mcp_client.probe(server)
     else:
-        with ExitStack() as locks:
-            for directory in sorted({c.path.parent for c in changes}):
-                directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-                fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
-                locks.callback(os.close, fd)
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            # Re-evaluate all inputs under the same directory locks used by install and agent install.
-            changes, server = plan(args.client, data)
-            apply(changes, server)
-        if args.client != 'codex' and changes[-2].needed and not changes[-1].needed:
+        if connect(args.client, data):
             print('已更新 Hub 的 MCP 程序副本，请重新加载正在运行的服务。')
-    report(args.client)
+    report(args.client, bool(args.target))
     return 0

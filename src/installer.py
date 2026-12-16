@@ -83,7 +83,7 @@ def install(source, *, upgrade=False, aliases=False, dry_run=False):
         if previous is not None and previous != data:
             old = archive_version(previous)
             if not upgrade:
-                raise ConfigError(f'已安装 CredPort {old}，未覆盖。请用新程序运行 upgrade。')
+                raise ConfigError(f'已安装 CredPort {old}，未覆盖。请用新程序运行 start --upgrade 或 upgrade。')
             if tuple(map(int, old.split('.'))) > tuple(map(int, VERSION.split('.'))):
                 raise ConfigError(f'已安装版本 {old} 高于 {VERSION}，已停止降级。')
             print(f'{target}  {old} → {VERSION}')

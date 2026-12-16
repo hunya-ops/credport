@@ -5,6 +5,7 @@ import sys
 
 import mcp_access
 import mcp_client
+import session_check
 from profiles import MappingAccessError
 from runtime import ConfigError, VERSION, unique_object
 
@@ -97,6 +98,8 @@ def call(params, enable_verify):
         return failure('当前进程无法读取映射。请在可信终端核对权限，勿直接重新录入。')
     except (OSError, ConfigError, subprocess.TimeoutExpired):
         return failure('未能核验目标，请在可信终端检查授权、映射及依赖。')
+    if not remote:
+        session_check.notify(data)
     return dict(isError=False, content=[dict(type='text', text=json.dumps(data, ensure_ascii=False))])
 
 

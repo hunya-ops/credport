@@ -66,23 +66,34 @@ def merge(path, before, server, *, codex):
         raise ConfigError(f'{path} 无法安全解析或合并 {key}，保留原文件。') from None
 
 
-def probe(server):
-    """Initialize the known program and list tools only. No target, policy or client RPC is required."""
+def probe(server, *, expected=None):
+    """Probe the managed program. Optionally compare an actual tool result to a local binding."""
     messages = [
         dict(id=1, method='initialize', params=dict(protocolVersion='2025-06-18', capabilities={},
                                                    clientInfo=dict(name='credport-setup', version=VERSION))),
         dict(method='notifications/initialized'),
         dict(id=2, method='tools/list', params={}),
     ]
+    if expected is not None:
+        args = {key: expected[key] for key in ('service', 'target')}
+        messages.append(dict(id=3, method='tools/call', params=dict(name='resolve_target', arguments=args)))
     data = ''.join(json.dumps(dict(jsonrpc='2.0', **msg)) + '\n' for msg in messages)
-    env = {'HOME': str(Path.home()), 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+    env = {'HOME': str(Path.home()), 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'CREDPORT_PROBE': '1'}
     try:
         proc = subprocess.run([server['command'], *server['args']], input=data.encode(), capture_output=True,
                               timeout=10, env=env, cwd='/', check=True)
-        init, listing = map(json.loads, proc.stdout.splitlines())
+        init, listing, *rest = map(json.loads, proc.stdout.splitlines())
         if (init['id'] == 1 and init['result']['serverInfo'] == dict(name='credport', version=VERSION)
                 and listing['id'] == 2 and [t['name'] for t in listing['result']['tools']] == ['resolve_target']):
-            return
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            if expected is None and not rest:
+                return
+            if (expected is not None and len(rest) == 1 and rest[0]['id'] == 3
+                    and rest[0]['result']['isError'] is False
+                    and json.loads(rest[0]['result']['content'][0]['text']) == expected):
+                return
+            raise ConfigError('本机 MCP 未返回预期身份，请刷新授权并检查服务版本。')
+    except ConfigError:
+        raise
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, IndexError):
         pass
     raise ConfigError('本机 MCP 握手或工具发现失败，请核对程序版本与执行权限。')

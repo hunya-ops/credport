@@ -2,11 +2,11 @@
 
 在 Linux 服务器上按目标选择凭据。给出仓库 URL、域名或项目配置名，CredPort 就能查到该用哪个身份。Token 和 SSH 私钥由服务器加密保存，日常查询无需把密钥交给 Agent。
 
-**[用户指南](USAGE-USER.md) · [Agent 操作指南](USAGE-AI.md) · [下载 v0.5.3](https://github.com/hunya-ops/credport/releases/tag/v0.5.3) · [开发与扩展](docs/provider-design.md)**
+**[用户指南](USAGE-USER.md) · [Agent 操作指南](USAGE-AI.md) · [发行版本](https://github.com/hunya-ops/credport/releases) · [开发与扩展](docs/provider-design.md)**
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
-| 让新服务器上的 Codex 或 Antigravity Hub 学会使用 CredPort | [复制接入提示词](#在新服务器上接入-agent) |
+| 接入 Antigravity Hub 或 Codex | [启动接入向导](#下载安装) → [配置和验证](#在新服务器上接入-agent) |
 | 自己安装，用网页管理凭据 | [下载安装](#下载安装) → [录入第一项配置](USAGE-USER.md#录入第一项配置) |
 | 只用终端操作 GitHub、Cloudflare 或 GitLab | [日常命令](USAGE-USER.md#日常命令) |
 | 让 Agent 只查指定目标，或收回权限 | [目标授权与撤销](USAGE-USER.md#目标授权与撤销) |
@@ -24,64 +24,39 @@
 
 **MCP 是 Agent 的查询接口。** 默认的 `resolve_target` 只查本机映射，不联网、不解密。可选的 `verify_target` 仅做远端只读核验。两者都不返回 Token 或私钥。推送代码、修改 DNS 或部署仍要使用有相应权限的命令行工具，并单独确认操作范围。
 
-## 在新服务器上接入 Agent
-
-**Antigravity Hub 用户只需接入一次。** 安装后运行 `~/.local/bin/credport agent setup antigravity`，即可在该 Linux 用户的各项目中使用同一份常驻规则和本地 MCP。无需给每个项目添加规则或重复提示工具名。[选定 GitHub 账号或 Cloudflare Zone](USAGE-USER.md#一次选定账号和-zone) 后，新增的个人仓库和匹配该 Zone 的子域也能查询。
-
-把下面这段发给运行在目标 Linux 服务器上的 Agent。
-
-> 请阅读 https://github.com/hunya-ops/credport/blob/main/USAGE-AI.md ，先检查当前用户和已有安装。请为当前客户端安装 CredPort，使用 agent setup 接入用户规则和本地 MCP，完成自检。保留已有的其他配置。告诉我如何自行录入凭据、授权目标和验证新会话，以后优先用 CredPort 查询。不要向我索取 Token、私钥或访问码。
-
-你需要亲自完成三件事。
-
-1. 用[管理页](USAGE-USER.md#录入第一项配置)添加目标映射。只查本地身份可以先不录入密钥，需要访问远端时再录入相应凭据。
-2. 在可信终端[授权具体目标或选择账号和 Zone](USAGE-USER.md#目标授权与撤销)。初始列表为空。在客户端出现审批时核对工具名。
-3. 新建会话，问“只查本机配置，`app.example.com` 对应哪个 Zone？”把域名换成自己的已授权目标。再问一个未授权的目标，确认 Agent 收到拒绝后停止。
-
 ## 下载安装
 
-在运行 Agent 的**同一 Linux 用户**下操作。需要 `/usr/bin/python3` 3.10+，加解密需要 systemd 256+ 和可用的用户凭据服务。推荐 Debian 13 或 Ubuntu 26.04。合并已有 Codex TOML 需要 Python 3.11+。GitHub 命令另需 Git、GitHub CLI 和 OpenSSH 客户端。
+**接入向导需要 v0.6.0 或更高版本。** 在运行客户端的 Linux 用户下操作。若 Codex 和 Hub 分属两个用户，请分别启动各自的管理页。需要 `/usr/bin/python3` 3.10+，合并已有 Codex TOML 需要 3.11+。只有使用密钥时才需要 systemd 256+ 和用户凭据服务。
 
-从 [v0.5.3 发行页](https://github.com/hunya-ops/credport/releases/tag/v0.5.3) 核对来源。以下命令下载单文件程序并校验完整性，仅安装程序。已安装旧版本请看[升级步骤](USAGE-USER.md#升级已安装的程序)。
+在[发行页](https://github.com/hunya-ops/credport/releases)核对版本与来源，把同一版本的 `credport` 和 `SHA256SUMS` 放在一个空目录。若发行页只有旧版，可以直接[从当前源码构建](#从源码构建和测试)，在 `dist` 目录运行以下命令。
 
 ```bash
-(
-  set -eu
-  download_dir=$(mktemp -d)
-  cd "$download_dir"
-  release=https://github.com/hunya-ops/credport/releases/download/v0.5.3
-  curl -fsSLO --proto '=https' --proto-redir '=https' "$release/credport"
-  curl -fsSLO --proto '=https' --proto-redir '=https' "$release/SHA256SUMS"
-  sha256sum --check --strict SHA256SUMS
-  chmod 755 credport
-  ./credport install
-  ~/.local/bin/credport --version
-  unlink credport
-  unlink SHA256SUMS
-  rmdir "$download_dir"
-)
+sha256sum --check --strict SHA256SUMS && chmod 755 credport && ./credport start
 ```
 
-看到 `credport 0.5.3` 后，按需接入一个客户端。仅使用命令行和网页的用户可跳过此步。
+首次运行会安装到 `~/.local/bin/credport` 并启动向导。已有旧版时，用校验过的新版执行 `./credport start --upgrade`。日常管理用 `~/.local/bin/credport ui`。只装命令行可用 `./credport install`。
 
-| 客户端 | 在可信终端运行 |
-| --- | --- |
-| Codex | `~/.local/bin/credport agent setup codex` |
-| Antigravity Hub | `~/.local/bin/credport agent setup antigravity` |
+打开 [http://127.0.0.1:8743](http://127.0.0.1:8743)，输入当前终端显示的一次性访问码。使用远程服务器时请先[建立 SSH 隧道](#从-mac-管理-linux-服务器)。访问码和密钥只在自己的可信终端或该页面输入。
 
-加 `--dry-run` 预览变更，加 `--check` 只检查文件和本地 MCP 握手。已校验的单文件也可直接运行 `./credport agent setup codex` 或 `./credport agent setup antigravity` 完成首次安装。详见[接入模式和文件位置](USAGE-USER.md#接入模式和文件位置)。
+## 在新服务器上接入 Agent
 
-**首次使用 GitHub 或迁移后**，请在登记映射后运行 `~/.local/bin/credport doctor`。CredPort 使用标准 SSH 主机记录。若旧工具指定了独立文件，请先[核对主机指纹](USAGE-USER.md#github)。MCP 握手成功只说明查询服务可用。
+打开「客户端接入」，先核对页面显示的 Linux 用户。
+
+1. **选择客户端。** 选择 Antigravity Hub 或 Codex，核对待写入的文件并确认。已有的自定义配置若有冲突，原文件会保留。
+2. **选择允许查询的目标。** 点击「添加配置」，按[字段说明](USAGE-USER.md#录入第一项配置)登记身份。勾选账号或域名后点击「保存选择」。只查身份无需提供密钥。要限制到一个仓库或域名，用「指定仓库或域名」。
+3. **验证新会话。** 点击「测试查询」，核对本地返回的身份。把页面生成的问题发到客户端新会话，首次调用时核对并审批 `credport/resolve_target`。对照页面状态、工具调用记录和实际回答。需要推送时，另行核验 SSH 登录。
+
+同一用户的客户端共享目标授权。个人账号下的新仓库和匹配已授权 Zone 的子域可自动匹配。组织仓库请指定目标和账号。查看[范围规则与撤销](USAGE-USER.md#目标授权与撤销)或[命令行接入方式](USAGE-USER.md#接入模式和文件位置)。
 
 ## 从 Mac 管理 Linux 服务器
 
-将 `my-server` 换成你的 SSH 主机，确认登录用户与安装用户相同。在自己的终端运行并保持连接。
+将 `my-server` 换成客户端所在的 SSH 用户和主机。下面假设已校验的可执行文件放在服务器的 `~/credport`。在 Mac 终端运行命令并保持连接。
 
 ```bash
-ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~/.local/bin/credport ui'
+ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server '~/credport start'
 ```
 
-打开 [http://127.0.0.1:8743](http://127.0.0.1:8743)，把终端里的一次性访问码粘贴到页面。不要把访问码发给 Agent 或将端口暴露到公网。[查看每种服务要填什么](USAGE-USER.md#录入第一项配置)。
+已安装时将末尾命令改为 `~/.local/bin/credport ui`。若服务已在运行，只需另开终端执行 `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8743:127.0.0.1:8743 my-server`。在 Mac 打开 [管理页](http://127.0.0.1:8743)，输入服务器终端显示的一次性访问码。不要把访问码发给 Agent 或将端口暴露到公网。[查看每种服务要填什么](USAGE-USER.md#录入第一项配置)。
 
 ## 用 MCP 查询已授权目标
 
@@ -104,4 +79,4 @@ python3 -I -m unittest discover -s tests -v
 python3 -I tests/system_smoke.py
 ```
 
-系统冒烟测试需要本机 systemd 用户凭据服务和 Unix 套接字。有 Codex CLI 时可运行 `python3 -I tests/agent_smoke.py` 检查指令和 MCP 发现，无需调用模型。新增凭据类型请先看[服务扩展设计](docs/provider-design.md)。
+系统冒烟测试需要本机 systemd 用户凭据服务和 Unix 套接字。有 Codex CLI 时可运行 `python3 -I tests/agent_smoke.py` 检查指令和 MCP 发现，无需调用模型。有本机 Hub 时运行 `python3 -I tests/hub_smoke.py /path/to/language_server`，用临时用户目录检查工具发现。新增凭据类型请先看[服务扩展设计](docs/provider-design.md)。
